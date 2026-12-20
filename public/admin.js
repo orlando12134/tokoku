@@ -17,10 +17,98 @@ var ADMIN_TABS = [['beranda', 'Beranda'], ['kasir', 'Kasir'], ['barang', 'Barang
 productsPath = '/admin/products/lite';
 
 // ---------- State ----------
-var adminTab = 'beranda';
+// PERBAIKAN draft form barang (2026-12-20): Android Chrome dapat memuat
+// ulang halaman Admin setelah aktivitas kamera selesai. Tab terakhir
+// disimpan di sessionStorage supaya reload kembali ke tab yang sama
+// (mis. Barang), bukan selalu Beranda. Nilai tidak valid diabaikan dan
+// layar login tidak terpengaruh (render tetap mengecek sesi dulu).
+var ADMIN_TAB_KEY = 'tokoku_admin_tab';
+function restoreAdminTab() {
+  try {
+    var t = sessionStorage.getItem(ADMIN_TAB_KEY);
+    for (var i = 0; i < ADMIN_TABS.length; i++) {
+      if (ADMIN_TABS[i][0] === t) return t;
+    }
+  } catch (e) { /* sessionStorage tidak tersedia — pakai Beranda */ }
+  return 'beranda';
+}
+var adminTab = restoreAdminTab();
 var unreadAdminTotal = 0;
 var pendingProductImage = null;
 var productEditId = null;
+
+// PERBAIKAN draft form barang (2026-12-20): isian +Barang/ubah barang dan
+// foto hasil downscale disimpan ke localStorage setiap berubah, sebelum
+// membuka kamera/galeri, dan setelah foto selesai diproses. Bila halaman
+// dimuat ulang oleh Android setelah kamera, renderAdminProducts memulihkan
+// draft ini (termasuk mode ubah dan pratinjau). Draft dihapus setelah
+// Simpan berhasil atau Batal ubah; klik Ubah barang lain mengganti draft.
+var PRODUCT_DRAFT_KEY = 'tokoku_product_draft';
+function productDraftHasContent(d) {
+  if (!d) return false;
+  if (d.productEditId || d.image) return true;
+  var fields = ['name', 'price', 'specialPrice', 'costPrice', 'stock', 'category', 'barcode'];
+  for (var i = 0; i < fields.length; i++) {
+    if (String(d[fields[i]] == null ? '' : d[fields[i]]).trim() !== '') return true;
+  }
+  return false;
+}
+function writeProductDraft(draft) {
+  if (!productDraftHasContent(draft)) { clearProductDraft(); return; }
+  try {
+    localStorage.setItem(PRODUCT_DRAFT_KEY, JSON.stringify(draft));
+  } catch (e) {
+    // Kuota localStorage penuh (biasanya karena data URL foto): simpan
+    // draft tanpa foto supaya isian teks tetap selamat, jangan error.
+    try {
+      var withoutImage = Object.assign({}, draft, { image: null });
+      localStorage.setItem(PRODUCT_DRAFT_KEY, JSON.stringify(withoutImage));
+    } catch (e2) { clearProductDraft(); }
+  }
+}
+function loadProductDraft() {
+  try {
+    var raw = localStorage.getItem(PRODUCT_DRAFT_KEY);
+    if (!raw) return null;
+    var d = JSON.parse(raw);
+    if (!d || typeof d !== 'object') return null;
+    var draft = {
+      productEditId: d.productEditId ? Number(d.productEditId) || null : null,
+      name: d.name == null ? '' : String(d.name),
+      price: d.price == null ? '' : String(d.price),
+      specialPrice: d.specialPrice == null ? '' : String(d.specialPrice),
+      costPrice: d.costPrice == null ? '' : String(d.costPrice),
+      stock: d.stock == null ? '' : String(d.stock),
+      category: d.category == null ? '' : String(d.category),
+      barcode: d.barcode == null ? '' : String(d.barcode),
+      image: (typeof d.image === 'string' && d.image.indexOf('data:image/') === 0) ? d.image : null
+    };
+    return productDraftHasContent(draft) ? draft : null;
+  } catch (e) { return null; }
+}
+function clearProductDraft() {
+  try { localStorage.removeItem(PRODUCT_DRAFT_KEY); } catch (e) { /* abaikan */ }
+}
+function saveProductDraft() {
+  if (!$('prodName')) return;
+  writeProductDraft({
+    productEditId: productEditId || null,
+    name: $('prodName').value,
+    price: $('prodPrice').value,
+    specialPrice: $('prodSpecial').value,
+    costPrice: $('prodCost').value,
+    stock: $('prodStock').value,
+    category: $('prodCategory').value,
+    barcode: $('prodBarcode').value,
+    image: pendingProductImage || null
+  });
+}
+function cancelProductEdit() {
+  productEditId = null;
+  pendingProductImage = null;
+  clearProductDraft();
+  render();
+}
 var adminChatWargaId = null;
 var adminOrderFilter = { date: '', slot: '' };
 // FITUR: Kasir + Keuntungan 2026-12-20 — state kasir (keranjang di JS
@@ -368,7 +456,11 @@ function isPending(w) { if (!w) return false; var s = String(w.status || '').toL
 function rejectReason(w) { return (w && (w.rejectReason || w.rejectionReason || w.reason)) || ''; }
 
 function setTab(t) {
+  var valid = false;
+  for (var i = 0; i < ADMIN_TABS.length; i++) if (ADMIN_TABS[i][0] === t) valid = true;
+  if (!valid) return;
   adminTab = t;
+  try { sessionStorage.setItem(ADMIN_TAB_KEY, t); } catch (e) { /* abaikan */ }
   render();
 }
 
@@ -479,6 +571,7 @@ async function pollLive() {
       if (productsKey() !== lastLive.products) {
         lastLive.products = productsKey();
         if (productEditId) return; // sedang ubah barang — jangan bangun ulang form
+        if (loadProductDraft()) return; // draft form barang belum disimpan — jangan timpa isian/pratinjau
         if (viewHasFormFocus()) return;
         await preserveScroll(function () { renderAdminProducts($('view')); });
       }
@@ -620,21 +713,29 @@ async function toggleStoreOpen(on) { await saveSettingsPatch({ storeOpen: on ? 1
 
 // FITUR: Barang admin — +Barang (foto + pratinjau, harga spesial saldo), ubah/sembunyikan
 function renderAdminProducts(view) {
+  // PERBAIKAN draft form barang: pulihkan draft persisten (mis. setelah
+  // halaman dimuat ulang Android seusai kamera) sebelum menentukan judul
+  // dan isi form. Draft adalah sumber kebenaran isian yang belum disimpan.
+  var draft = loadProductDraft();
+  if (draft) {
+    productEditId = draft.productEditId || null;
+    pendingProductImage = draft.image || null;
+  }
   var formTitle = productEditId ? 'Ubah Barang' : '+Barang';
   view.innerHTML = '<h1>Barang</h1><div class="card"><h2>' + formTitle + '</h2><form onsubmit="submitProduct(event)">' +
-    '<label>Nama barang</label><input id="prodName" required>' +
-    '<label>Harga (Rp)</label><input id="prodPrice" type="number" min="0" required>' +
-    '<label>Harga spesial bayar pakai saldo (Rp, opsional)</label><input id="prodSpecial" type="number" min="0" placeholder="Kosongkan bila sama dengan harga normal">' +
+    '<label>Nama barang</label><input id="prodName" required oninput="saveProductDraft()">' +
+    '<label>Harga (Rp)</label><input id="prodPrice" type="number" min="0" required oninput="saveProductDraft()">' +
+    '<label>Harga spesial bayar pakai saldo (Rp, opsional)</label><input id="prodSpecial" type="number" min="0" placeholder="Kosongkan bila sama dengan harga normal" oninput="saveProductDraft()">' +
     // FITUR: Kasir + Keuntungan — harga modal untuk hitungan keuntungan;
     // boleh kosong (keuntungan barang itu dilaporkan belum terhitung).
-    '<label>Harga modal (Rp, opsional)</label><input id="prodCost" type="number" min="0" placeholder="Harga beli dari supplier, untuk hitung keuntungan">' +
-    '<label>Stok</label><input id="prodStock" type="number" min="0" required>' +
-    '<label>Kategori</label><input id="prodCategory" placeholder="cth. Sembako">' +
+    '<label>Harga modal (Rp, opsional)</label><input id="prodCost" type="number" min="0" placeholder="Harga beli dari supplier, untuk hitung keuntungan" oninput="saveProductDraft()">' +
+    '<label>Stok</label><input id="prodStock" type="number" min="0" required oninput="saveProductDraft()">' +
+    '<label>Kategori</label><input id="prodCategory" placeholder="cth. Sembako" oninput="saveProductDraft()">' +
     // FITUR: Scan barcode kasir 2026-12-20 — barcode kemasan opsional,
     // diisi sekali (scan tombol di sampingnya atau ketik) supaya kasir
     // bisa scan barang ini; harus unik antar barang (dicek server).
     '<label>Barcode (opsional)</label>' +
-    '<div class="barcode-row"><input id="prodBarcode" placeholder="Scan atau ketik barcode kemasan">' +
+    '<div class="barcode-row"><input id="prodBarcode" placeholder="Scan atau ketik barcode kemasan" oninput="saveProductDraft()">' +
     '<button type="button" class="btn btn-secondary" onclick="scanProductBarcode()">Scan</button></div>' +
     '<p class="muted" style="margin:6px 0 0">Isi sekali dengan scan kemasan barang; sesudah itu kasir bisa scan barang ini. Kosongkan bila tidak ada barcode.</p>' +
     // FITUR: Ambil foto kamera 2026-12-20 — dua tombol foto barang:
@@ -644,12 +745,12 @@ function renderAdminProducts(view) {
     // pratinjau), berlaku untuk +Barang maupun ubah barang.
     '<label>Foto barang</label>' +
     '<div class="photo-actions">' +
-    '<label class="btn photo-btn">📷 Ambil foto<input id="prodPhotoCamera" type="file" accept="image/*" capture="environment" hidden onchange="onProductImageChange(this)"></label>' +
-    '<label class="btn btn-secondary photo-btn">Pilih dari galeri<input id="prodPhotoGallery" type="file" accept="image/*" hidden onchange="onProductImageChange(this)"></label>' +
+    '<label class="btn photo-btn" onclick="saveProductDraft()">📷 Ambil foto<input id="prodPhotoCamera" type="file" accept="image/*" capture="environment" hidden onchange="onProductImageChange(this)"></label>' +
+    '<label class="btn btn-secondary photo-btn" onclick="saveProductDraft()">Pilih dari galeri<input id="prodPhotoGallery" type="file" accept="image/*" hidden onchange="onProductImageChange(this)"></label>' +
     '</div>' +
     '<div id="prodPreview" class="img-preview"></div>' +
     '<button type="submit" class="btn btn-block">Simpan</button>' +
-    (productEditId ? '<button type="button" class="btn btn-secondary btn-block" onclick="productEditId=null;pendingProductImage=null;render()">Batal ubah</button>' : '') +
+    (productEditId ? '<button type="button" class="btn btn-secondary btn-block" onclick="cancelProductEdit()">Batal ubah</button>' : '') +
     '</form></div>' +
     '<div id="productList">' + products.map(function (p) {
       return '<div class="card"><div class="row-between"><b>' + esc(p.name) + '</b><span class="status-pill">' + (p.visible === 0 || p.visible === false ? 'Disembunyikan' : 'Tampil') + '</span></div>' +
@@ -664,24 +765,65 @@ function renderAdminProducts(view) {
         '<div class="row"><button type="button" class="btn btn-secondary btn-small" onclick="editProduct(' + p.id + ')">Ubah</button>' +
         '<button type="button" class="btn btn-secondary btn-small" onclick="toggleProductVisible(' + p.id + ',' + (p.visible === 0 || p.visible === false ? 1 : 0) + ')">' + (p.visible === 0 || p.visible === false ? 'Tampilkan' : 'Sembunyikan') + '</button></div></div>';
     }).join('') + '</div>';
-  if (productEditId) {
+  if (draft) {
+    $('prodName').value = draft.name;
+    $('prodPrice').value = draft.price;
+    $('prodSpecial').value = draft.specialPrice;
+    $('prodCost').value = draft.costPrice;
+    $('prodStock').value = draft.stock;
+    $('prodCategory').value = draft.category;
+    $('prodBarcode').value = draft.barcode;
+    if (draft.image) {
+      $('prodPreview').innerHTML = '<img src="' + esc(draft.image) + '" alt="Pratinjau foto barang">';
+    } else if (productEditId) {
+      var draftProduct = findProduct(productEditId);
+      var draftPvImg = draftProduct ? photoSrc(draftProduct.imageHash, draftProduct.image) : '';
+      if (draftPvImg) $('prodPreview').innerHTML = '<img src="' + esc(draftPvImg) + '" alt="Foto barang">';
+    }
+  } else if (productEditId) {
     var p = findProduct(productEditId);
     if (p) { $('prodName').value = p.name || ''; $('prodPrice').value = p.price || 0; $('prodSpecial').value = p.specialPrice || ''; $('prodCost').value = (p.costPrice != null ? p.costPrice : ''); $('prodStock').value = p.stock || 0; $('prodCategory').value = p.category || ''; $('prodBarcode').value = p.barcode || ''; var pvImg = photoSrc(p.imageHash, p.image); if (pvImg) $('prodPreview').innerHTML = '<img src="' + esc(pvImg) + '" alt="Foto barang">'; }
   }
 }
 function onProductImageChange(input) {
   var f = input.files && input.files[0]; if (!f) return;
+  saveProductDraft();
   // FITUR: Foto diperkecil sebelum dikirim — lihat readImageFile.
   readImageFile(f, 1000, 0.85, function (dataUrl) {
-    if (!dataUrl) return;
-    pendingProductImage = dataUrl; var pv = $('prodPreview'); if (pv) pv.innerHTML = '<img src="' + esc(pendingProductImage) + '" alt="Pratinjau foto barang">';
+    if (!dataUrl) { toast('Foto gagal diproses, coba ambil foto lagi.', false); return; }
+    pendingProductImage = dataUrl;
+    var pv = $('prodPreview'); if (pv) pv.innerHTML = '<img src="' + esc(pendingProductImage) + '" alt="Pratinjau foto barang">';
+    saveProductDraft();
   });
 }
-function editProduct(id) { productEditId = id; pendingProductImage = null; render(); }
+function editProduct(id) {
+  productEditId = id;
+  pendingProductImage = null;
+  // Klik Ubah mengganti draft lama dengan data barang yang dipilih, supaya
+  // reload berikutnya memulihkan mode ubah barang ini (bukan draft lama).
+  var p = findProduct(id);
+  if (p) {
+    writeProductDraft({
+      productEditId: id,
+      name: p.name || '',
+      price: p.price == null ? '' : String(p.price),
+      specialPrice: p.specialPrice == null ? '' : String(p.specialPrice),
+      costPrice: p.costPrice == null ? '' : String(p.costPrice),
+      stock: p.stock == null ? '' : String(p.stock),
+      category: p.category || '',
+      barcode: p.barcode || '',
+      image: null
+    });
+  } else {
+    clearProductDraft();
+  }
+  render();
+}
 // FITUR: Scan barcode kasir 2026-12-20 — tombol Scan di form barang:
 // buka kamera (helper bersama common.js), hasil scan mengisi field
 // Barcode lalu overlay tertutup; Admin tinggal menekan Simpan.
 function scanProductBarcode() {
+  saveProductDraft();
   openBarcodeScanner({
     title: 'Scan barcode barang',
     hint: 'Arahkan kamera ke barcode kemasan barang ini.',
@@ -689,6 +831,7 @@ function scanProductBarcode() {
     onCode: function (code) {
       var el = $('prodBarcode');
       if (el) el.value = code;
+      saveProductDraft();
       toast('Barcode terisi: ' + code);
     }
   });
@@ -699,6 +842,7 @@ async function toggleProductVisible(id, visible) {
 }
 async function submitProduct(e) {
   e.preventDefault();
+  saveProductDraft();
   var body = {
     name: $('prodName').value.trim(),
     price: Number($('prodPrice').value) || 0,
@@ -718,7 +862,7 @@ async function submitProduct(e) {
     if (productEditId) await api('/products/' + productEditId, { method: 'PUT', body: body });
     else await api('/products', { method: 'POST', body: body });
     toast(productEditId ? 'Barang berhasil diubah.' : 'Barang berhasil ditambahkan.');
-    productEditId = null; pendingProductImage = null;
+    productEditId = null; pendingProductImage = null; clearProductDraft();
     // FITUR: Performa — foto barang mungkin berubah: muat ulang penuh sekali
     // supaya cache gambar diperbarui, baru render.
     await loadProducts(true); render();

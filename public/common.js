@@ -50,32 +50,61 @@ function parseItems(o) {
 // ukuran penuh (3-4MB) melebihi batas body JSON server (~5MB setelah
 // base64) sehingga gagal tersimpan dan foto profil tidak pernah muncul.
 // Baca file, perkecil lewat canvas (sisi terpanjang maxDim, JPEG quality),
-// lalu serahkan data URL hasilnya ke cb. Bila file sudah cukup kecil atau
-// gagal diproses, cb dipanggil dengan data URL asli apa adanya.
+// lalu serahkan data URL hasilnya ke cb.
+// PERBAIKAN draft form barang (2026-12-20): data mentah besar TIDAK PERNAH
+// dikembalikan. Data asli hanya boleh lewat bila dimensi dan ukuran file
+// sama-sama kecil. Bila decode/canvas gagal (atau hasil encode masih sangat
+// besar), coba sekali lagi dengan sisi terpanjang 600px; bila tetap gagal
+// cb(null) supaya pemanggil menampilkan pesan, bukan mengirim file mentah.
 function readImageFile(file, maxDim, quality, cb) {
   if (!file) { cb(null); return; }
+  var done = false;
+  function finish(dataUrl) {
+    if (done) return;
+    done = true;
+    cb(dataUrl || null);
+  }
   var reader = new FileReader();
   reader.onload = function () {
     var src = reader.result;
+    if (typeof src !== 'string' || !src) { finish(null); return; }
     var img = new Image();
     img.onload = function () {
-      try {
-        var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
-        if (!w || !h) { cb(src); return; }
-        var scale = Math.min(1, maxDim / Math.max(w, h));
-        if (scale >= 1) { cb(src); return; } // sudah cukup kecil
-        var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
-        var cv = document.createElement('canvas');
-        cv.width = cw; cv.height = ch;
-        cv.getContext('2d').drawImage(img, 0, 0, cw, ch);
-        cb(cv.toDataURL('image/jpeg', quality));
-      } catch (e) { cb(src); }
+      var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+      if (!w || !h) { finish(null); return; }
+      // Gambar kecil boleh apa adanya (mis. PNG kecil tetap PNG). Batas
+      // ukuran file ikut dicek: PNG 1000x1000 bisa tetap beberapa MB.
+      if (Math.max(w, h) <= maxDim && Number(file.size || 0) <= 512 * 1024) {
+        finish(src);
+        return;
+      }
+      function encode(limit, retried) {
+        try {
+          var scale = Math.min(1, limit / Math.max(w, h));
+          var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+          var cv = document.createElement('canvas');
+          cv.width = cw; cv.height = ch;
+          var ctx = cv.getContext('2d');
+          if (!ctx) throw new Error('Canvas tidak tersedia');
+          ctx.drawImage(img, 0, 0, cw, ch);
+          var out = cv.toDataURL('image/jpeg', quality);
+          if (!out || out.indexOf('data:image/') !== 0) throw new Error('Hasil foto kosong');
+          // Foto sangat ramai kadang tetap besar; perkecil sekali lagi
+          // daripada mengirim payload yang berisiko ditolak server.
+          if (out.length > 2000000 && !retried && limit > 600) { encode(600, true); return; }
+          finish(out);
+        } catch (e) {
+          if (!retried && limit > 600) encode(600, true);
+          else finish(null);
+        }
+      }
+      encode(maxDim, false);
     };
-    img.onerror = function () { cb(src); };
+    img.onerror = function () { finish(null); };
     img.src = src;
   };
-  reader.onerror = function () { cb(null); };
-  reader.readAsDataURL(file);
+  reader.onerror = function () { finish(null); };
+  try { reader.readAsDataURL(file); } catch (e) { finish(null); }
 }
 
 // FITUR: Foto profil warga — foto bila ada, kalau belum pasang foto
