@@ -36,6 +36,11 @@ var adminTab = restoreAdminTab();
 var unreadAdminTotal = 0;
 var pendingProductImage = null;
 var productEditId = null;
+// FITUR: Pencarian barang Admin 2026-12-20 — kata pencarian daftar barang
+// disimpan di state (bukan hanya di DOM) supaya render ulang/polling tidak
+// mengosongkannya. Mengetik hanya memperbarui #productList + jumlah hasil,
+// bukan seluruh tab, sehingga fokus dan posisi kursor tetap di kotak cari.
+var adminProductSearch = '';
 
 // PERBAIKAN draft form barang (2026-12-20): isian +Barang/ubah barang dan
 // foto hasil downscale disimpan ke localStorage setiap berubah, sebelum
@@ -712,6 +717,59 @@ async function toggleFreeShipping(on) { await saveSettingsPatch({ freeShippingBa
 async function toggleStoreOpen(on) { await saveSettingsPatch({ storeOpen: on ? 1 : 0 }); }
 
 // FITUR: Barang admin — +Barang (foto + pratinjau, harga spesial saldo), ubah/sembunyikan
+// FITUR: Pencarian barang Admin — saring daftar yang sudah dimuat di klien
+// berdasarkan nama, kategori, atau barcode (sebagian kata, tidak peka
+// huruf besar/kecil). Barang tersembunyi tetap ikut. Filter ini hanya
+// tampilan daftar; form +Barang/ubah dan draft tidak terpengaruh.
+function filteredAdminProducts() {
+  var query = String(adminProductSearch || '').trim().toLowerCase();
+  if (!query) return products.slice();
+  var terms = query.split(/\s+/);
+  return products.filter(function (p) {
+    var haystack = [p.name || '', p.category || '', p.barcode || ''].join(' ').toLowerCase();
+    return terms.every(function (term) { return haystack.indexOf(term) !== -1; });
+  });
+}
+function adminProductListHtml() {
+  var filtered = filteredAdminProducts();
+  if (!filtered.length) {
+    return '<div class="card"><p>Tidak ada barang yang cocok.</p></div>';
+  }
+  return filtered.map(function (p) {
+    return '<div class="card"><div class="row-between"><b>' + esc(p.name) + '</b><span class="status-pill">' + (p.visible === 0 || p.visible === false ? 'Disembunyikan' : 'Tampil') + '</span></div>' +
+      '<p>' + fmtRp(p.price) + (p.specialPrice ? ' · Harga saldo: ' + fmtRp(p.specialPrice) : '') +
+      // FITUR: Kasir + Keuntungan — harga modal tampil di daftar Admin
+      // (atau penanda belum diisi supaya gampang dilengkapi).
+      ' · Modal: ' + (p.costPrice != null ? fmtRp(p.costPrice) : '<b>belum diisi</b>') +
+      ' · Stok: ' + esc(p.stock) + (p.category ? ' · ' + esc(p.category) : '') +
+      // FITUR: Scan barcode kasir — barcode tampil kecil di daftar
+      // Admin bila sudah diisi (penanda barang bisa di-scan di kasir).
+      (p.barcode ? '<br><span class="muted">Barcode: ' + esc(p.barcode) + '</span>' : '') + '</p>' +
+      '<div class="row"><button type="button" class="btn btn-secondary btn-small" onclick="editProduct(' + p.id + ')">Ubah</button>' +
+      '<button type="button" class="btn btn-secondary btn-small" onclick="toggleProductVisible(' + p.id + ',' + (p.visible === 0 || p.visible === false ? 1 : 0) + ')">' + (p.visible === 0 || p.visible === false ? 'Tampilkan' : 'Sembunyikan') + '</button></div></div>';
+  }).join('');
+}
+function updateAdminProductList() {
+  var list = $('productList');
+  if (list) list.innerHTML = adminProductListHtml();
+  var count = $('productSearchCount');
+  if (count) count.textContent = filteredAdminProducts().length + ' barang';
+  var clear = $('adminProductSearchClear');
+  if (clear) clear.hidden = !adminProductSearch;
+}
+function adminProductSearchInput(el) {
+  adminProductSearch = el.value;
+  updateAdminProductList();
+}
+function clearAdminProductSearch() {
+  adminProductSearch = '';
+  var input = $('adminProductSearch');
+  if (input) {
+    input.value = '';
+    input.focus();
+  }
+  updateAdminProductList();
+}
 function renderAdminProducts(view) {
   // PERBAIKAN draft form barang: pulihkan draft persisten (mis. setelah
   // halaman dimuat ulang Android seusai kamera) sebelum menentukan judul
@@ -752,19 +810,15 @@ function renderAdminProducts(view) {
     '<button type="submit" class="btn btn-block">Simpan</button>' +
     (productEditId ? '<button type="button" class="btn btn-secondary btn-block" onclick="cancelProductEdit()">Batal ubah</button>' : '') +
     '</form></div>' +
-    '<div id="productList">' + products.map(function (p) {
-      return '<div class="card"><div class="row-between"><b>' + esc(p.name) + '</b><span class="status-pill">' + (p.visible === 0 || p.visible === false ? 'Disembunyikan' : 'Tampil') + '</span></div>' +
-        '<p>' + fmtRp(p.price) + (p.specialPrice ? ' · Harga saldo: ' + fmtRp(p.specialPrice) : '') +
-        // FITUR: Kasir + Keuntungan — harga modal tampil di daftar Admin
-        // (atau penanda belum diisi supaya gampang dilengkapi).
-        ' · Modal: ' + (p.costPrice != null ? fmtRp(p.costPrice) : '<b>belum diisi</b>') +
-        ' · Stok: ' + esc(p.stock) + (p.category ? ' · ' + esc(p.category) : '') +
-        // FITUR: Scan barcode kasir — barcode tampil kecil di daftar
-        // Admin bila sudah diisi (penanda barang bisa di-scan di kasir).
-        (p.barcode ? '<br><span class="muted">Barcode: ' + esc(p.barcode) + '</span>' : '') + '</p>' +
-        '<div class="row"><button type="button" class="btn btn-secondary btn-small" onclick="editProduct(' + p.id + ')">Ubah</button>' +
-        '<button type="button" class="btn btn-secondary btn-small" onclick="toggleProductVisible(' + p.id + ',' + (p.visible === 0 || p.visible === false ? 1 : 0) + ')">' + (p.visible === 0 || p.visible === false ? 'Tampilkan' : 'Sembunyikan') + '</button></div></div>';
-    }).join('') + '</div>';
+    // FITUR: Pencarian barang Admin — kotak cari di atas daftar (di bawah
+    // form), hasil + jumlah diperbarui langsung tanpa render ulang tab.
+    '<div class="card product-search-card"><h2>Daftar Barang</h2>' +
+    '<div class="product-search-row">' +
+    '<input id="adminProductSearch" type="search" placeholder="Cari barang…" value="' + esc(adminProductSearch) + '" oninput="adminProductSearchInput(this)" autocomplete="off">' +
+    '<button id="adminProductSearchClear" type="button" class="btn btn-secondary product-search-clear" aria-label="Hapus pencarian" title="Hapus pencarian" onclick="clearAdminProductSearch()"' + (adminProductSearch ? '' : ' hidden') + '>×</button>' +
+    '</div>' +
+    '<p id="productSearchCount" class="muted product-search-count">' + filteredAdminProducts().length + ' barang</p></div>' +
+    '<div id="productList">' + adminProductListHtml() + '</div>';
   if (draft) {
     $('prodName').value = draft.name;
     $('prodPrice').value = draft.price;

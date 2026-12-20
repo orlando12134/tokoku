@@ -250,3 +250,10 @@ small, .muted { color: var(--muted); }
 .barcode-row { display: flex; gap: 8px; align-items: stretch; }
 .barcode-row input { flex: 1; min-width: 0; }
 .barcode-row .btn { flex: none; }
+
+/* FITUR: Pencarian barang Admin 2026-12-20 — kotak cari + tombol hapus
+   di atas daftar barang; input fleksibel supaya tetap rapi di HP 390px. */
+.product-search-row { display: flex; gap: 8px; align-items: stretch; }
+.product-search-row input { flex: 1; min-width: 0; }
+.product-search-clear { flex: none; width: 48px; padding-left: 0; padding-right: 0; font-size: 22px; line-height: 1; }
+.product-search-count { margin: 8px 0 0; }
