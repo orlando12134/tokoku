@@ -321,3 +321,10 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Semua isian dipertahankan saat pindah tab dan saat polling: isi keranjang, cara bayar, uang dibayar, warga terpilih, kata pencarian, tanggal riwayat
 - [x] Setelah penjualan berhasil, kartu sukses + Cetak struk + Penjualan baru tampil di tab Keranjang; Penjualan baru kembali ke tab Barang
 - [x] Fungsi persis sama seperti sebelumnya (harga spesial saldo, kembalian, QRIS, batal penjualan, scan barcode, cetak struk, login PIN/sidik jari kasir) — hanya penataan tampilan, tanpa perubahan server; 4 tab muat di HP ±390px tanpa overflow
+
+## Stok menipis bisa diklik di Beranda Admin (2026-12-21)
+- [x] Kartu "Stok menipis (≤ 1)" (sisa 0 sampai 1 saja) di Beranda Admin bisa diklik (ada petunjuk "Lihat barangnya ›") dan membuka daftar barang yang stoknya menipis
+- [x] Daftar menampilkan foto kecil, nama barang, dan sisa stok yang jelas (mis. "Sisa 2"), urut dari stok paling sedikit; barang tersembunyi yang menipis tetap tampil dengan penanda "Disembunyikan"
+- [x] Bila tidak ada yang menipis tampil pesan "Tidak ada barang yang stoknya menipis."; tombol "← Kembali ke Beranda" untuk menutup daftar
+- [x] Ketuk satu barang di daftar langsung pindah ke tab Barang dengan form ubah barang itu terisi, supaya stok bisa ditambah lalu Simpan
+- [x] Jumlah dan daftar stok menipis terbarui sendiri lewat polling tanpa refresh
