@@ -255,3 +255,12 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Barang/baris yang harga modalnya belum diisi dilaporkan jelas sebagai "belum terhitung" (omzet + daftar barangnya + peringatan daftar barang yang modalnya kosong), bukan nol diam-diam
 - [x] Harga modal tidak pernah dikirim ke warga: katalog warga dan respons pesanan warga bersih dari harga modal; hanya endpoint Admin yang menyertakannya
 - [x] Hari laporan memakai hari kalender WIB; navigasi bawah Admin 8 tab tetap muat di HP ±390px
+
+## Login sidik jari Admin (2026-12-20)
+- [x] Masuk Admin cukup sidik jari (passkey WebAuthn), tanpa isi password + kode authenticator lagi
+- [x] Daftar sekali dari kartu Keamanan Admin (hanya bisa saat sudah login password + authenticator); sesudah terdaftar, layar login menampilkan tombol "Masuk dengan sidik jari"
+- [x] Password + authenticator tetap jadi cadangan (ganti HP, sidik jari gagal, browser tidak mendukung); form password tetap ada di layar login
+- [x] Hapus sidik jari dari kartu Keamanan (modal konfirmasi); bisa didaftarkan lagi kapan pun
+- [x] Sesi hasil login sidik jari sama seperti login password (30 hari); kegagalan sidik jari masuk kunci 15 menit yang sama (5x gagal)
+- [x] Sidik jari tidak pernah meninggalkan HP (server hanya menyimpan public key); passkey terikat domain tokoku-a642.onrender.com — ganti domain harus daftar ulang
+- [x] Browser tanpa WebAuthn: kartu Keamanan menampilkan catatan "Browser ini tidak mendukung sidik jari"

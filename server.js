@@ -255,6 +255,12 @@ function adminProtected(pathname, method) {
   if (/^\/api\/sales\/\d+\/cancel$/.test(pathname) && method === 'POST') return true;
   if (/^\/api\/sales\/\d+\/struk$/.test(pathname) && method === 'GET') return true;
   if (pathname === '/api/profit' && method === 'GET') return true;
+  // FITUR: Login sidik jari Admin 2026-12-20 — pendaftaran + penghapusan
+  // passkey wajib sesi login; login sidik jari (login/options +
+  // login/verify) publik karena justru dipakai untuk masuk.
+  if (pathname === '/api/admin/passkey/register/options' && method === 'POST') return true;
+  if (pathname === '/api/admin/passkey/register/verify' && method === 'POST') return true;
+  if (pathname === '/api/admin/passkey/remove' && method === 'POST') return true;
   return false;
 }
 // Seed/reset dari env saat start (lihat komentar blok di atas).
@@ -269,6 +275,152 @@ async function seedAdminFromEnv() {
     await setAdminSetting('admin_totp_enabled', '0');
     console.log('Admin: TOTP di-reset dari env ADMIN_RESET_TOTP');
   }
+}
+
+// ============================================================================
+// FITUR: Login sidik jari Admin 2026-12-20 — passkey WebAuthn.
+// - Daftar sekali saat sudah login (password + authenticator) lewat kartu
+//   Keamanan; sesudah itu masuk Admin cukup sidik jari, tanpa isi password.
+//   Password + authenticator tetap jadi cadangan (ganti HP, sidik jari
+//   gagal, browser tidak mendukung).
+// - TANPA dependency baru: decoder CBOR minimal ditulis sendiri di bawah
+//   (attestationObject + COSE key), verifikasi tanda tangan pakai
+//   node:crypto dengan import JWK. Didukung ES256 (-7, EC2 P-256) dan
+//   RS256 (-257, RSA) — dua-duanya didukung authenticator HP Android.
+// - RP ID = hostname dari header Host (tanpa port), jadi passkey terikat
+//   domain tokoku-a642.onrender.com; ganti domain harus daftar ulang.
+//   Origin harus se-host dengan RP ID dan https (localhost boleh http
+//   untuk uji lokal).
+// - Challenge acak 32 byte, sekali pakai, kedaluwarsa 5 menit.
+// - Kegagalan login sidik jari masuk rate-limit yang sama dengan login
+//   password (per IP, 5 gagal -> kunci 15 menit).
+// - Sesi hasil login sidik jari sama persis dengan login password
+//   (token 32 byte, sha256 disimpan, berlaku 30 hari).
+// ============================================================================
+function b64url(buf) { return Buffer.from(buf).toString('base64url'); }
+function b64urlDecode(s) { return Buffer.from(String(s || ''), 'base64url'); }
+function rpIdFromReq(req) {
+  const host = String((req.headers && req.headers.host) || '').trim().toLowerCase();
+  return host.replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1');
+}
+function originOk(origin, rpId) {
+  try {
+    const u = new URL(String(origin || ''));
+    if (u.hostname !== rpId) return false;
+    if (u.protocol === 'https:') return true;
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch (e) { return false; }
+}
+// Decoder CBOR minimal: major type 0/1 (int), 2 (byte string -> Buffer),
+// 3 (text string), 4 (array), 5 (map -> JS Map, kunci int tetap int),
+// 7 (false/true/null). Panjang tak tentu (indefinite) tidak dipakai
+// WebAuthn, jadi tidak didukung. Mengembalikan { value, offset }.
+function cborDecode(buf, offset) {
+  let pos = offset || 0;
+  function readArg(ai) {
+    if (ai < 24) return ai;
+    if (ai === 24) { const v = buf[pos]; pos += 1; return v; }
+    if (ai === 25) { const v = buf.readUInt16BE(pos); pos += 2; return v; }
+    if (ai === 26) { const v = buf.readUInt32BE(pos); pos += 4; return v; }
+    if (ai === 27) { const v = Number(buf.readBigUInt64BE(pos)); pos += 8; return v; }
+    throw new Error('CBOR tidak didukung');
+  }
+  function decode() {
+    if (pos >= buf.length) throw new Error('CBOR terpotong');
+    const ib = buf[pos]; pos += 1;
+    const major = ib >> 5;
+    const ai = ib & 31;
+    if (major === 0) return readArg(ai);
+    if (major === 1) return -1 - readArg(ai);
+    if (major === 2) { const len = readArg(ai); const v = buf.subarray(pos, pos + len); pos += len; return Buffer.from(v); }
+    if (major === 3) { const len = readArg(ai); const v = buf.toString('utf8', pos, pos + len); pos += len; return v; }
+    if (major === 4) { const len = readArg(ai); const arr = []; for (let i = 0; i < len; i++) arr.push(decode()); return arr; }
+    if (major === 5) { const len = readArg(ai); const map = new Map(); for (let i = 0; i < len; i++) { const k = decode(); map.set(k, decode()); } return map; }
+    if (major === 7) {
+      if (ai === 20) return false;
+      if (ai === 21) return true;
+      if (ai === 22) return null;
+      throw new Error('CBOR tidak didukung');
+    }
+    throw new Error('CBOR tidak didukung');
+  }
+  const value = decode();
+  return { value, offset: pos };
+}
+// COSE key -> { alg, jwk }. EC2 (kty 2, crv 1 = P-256): x kunci -2,
+// y kunci -3. RSA (kty 3): n kunci -1, e kunci -2.
+function coseKeyToJwk(cose) {
+  if (!(cose instanceof Map)) throw new Error('Kunci tidak valid');
+  const kty = cose.get(1);
+  const alg = cose.get(3);
+  if (kty === 2 && alg === -7) {
+    if (cose.get(-1) !== 1) throw new Error('Kurva tidak didukung');
+    const x = cose.get(-2); const y = cose.get(-3);
+    if (!Buffer.isBuffer(x) || !Buffer.isBuffer(y) || x.length !== 32 || y.length !== 32) throw new Error('Kunci tidak valid');
+    return { alg, jwk: { kty: 'EC', crv: 'P-256', x: b64url(x), y: b64url(y) } };
+  }
+  if (kty === 3 && alg === -257) {
+    const n = cose.get(-1); const e = cose.get(-2);
+    if (!Buffer.isBuffer(n) || !Buffer.isBuffer(e) || !n.length || !e.length) throw new Error('Kunci tidak valid');
+    return { alg, jwk: { kty: 'RSA', n: b64url(n), e: b64url(e) } };
+  }
+  throw new Error('Algoritma kunci tidak didukung');
+}
+// Parse authenticatorData: rpIdHash(32) + flags(1) + signCount(4) +
+// [attestedCredentialData bila flag AT]. Mengembalikan bagian-bagiannya.
+function parseAuthData(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 37) throw new Error('authenticatorData tidak valid');
+  const flags = buf[32];
+  const out = {
+    rpIdHash: buf.subarray(0, 32),
+    up: !!(flags & 0x01),
+    uv: !!(flags & 0x04),
+    at: !!(flags & 0x40),
+    signCount: buf.readUInt32BE(33),
+    credentialId: null,
+    coseKey: null,
+  };
+  if (out.at) {
+    if (buf.length < 55) throw new Error('authenticatorData tidak valid');
+    const credIdLen = buf.readUInt16BE(53);
+    if (buf.length < 55 + credIdLen) throw new Error('authenticatorData tidak valid');
+    out.credentialId = buf.subarray(55, 55 + credIdLen);
+    out.coseKey = cborDecode(buf, 55 + credIdLen).value;
+  }
+  return out;
+}
+async function newAdminChallenge(kind) {
+  const challenge = b64url(crypto.randomBytes(32));
+  const now = Date.now();
+  await run('DELETE FROM admin_challenges WHERE expires_at <= ?', [now]).catch(function () {});
+  await run('INSERT INTO admin_challenges (challenge, kind, expires_at) VALUES (?, ?, ?)',
+    [challenge, kind, now + 5 * 60 * 1000]);
+  return challenge;
+}
+// Ambil + hapus challenge (sekali pakai, berhasil atau gagal).
+async function consumeAdminChallenge(challenge, kind) {
+  if (!challenge) return false;
+  const row = await qOne('SELECT kind, expires_at FROM admin_challenges WHERE challenge = ?', [String(challenge)]);
+  await run('DELETE FROM admin_challenges WHERE challenge = ?', [String(challenge)]).catch(function () {});
+  if (!row) return false;
+  return row.kind === kind && Number(row.expires_at) > Date.now();
+}
+// Verifikasi clientDataJSON bersama untuk daftar + login sidik jari.
+async function verifyClientData(clientDataB64, expectedType, kind, rpId) {
+  const raw = b64urlDecode(clientDataB64);
+  const data = JSON.parse(raw.toString('utf8'));
+  if (data.type !== expectedType) throw new Error('Tipe clientData salah');
+  if (!originOk(data.origin, rpId)) throw new Error('Origin tidak cocok');
+  if (!(await consumeAdminChallenge(data.challenge, kind))) throw new Error('Challenge tidak valid');
+  return raw;
+}
+function verifyRpAndFlags(authData, rpId) {
+  const expect = crypto.createHash('sha256').update(rpId).digest();
+  if (!crypto.timingSafeEqual(Buffer.from(authData.rpIdHash), expect)) throw new Error('RP ID tidak cocok');
+  if (!authData.up || !authData.uv) throw new Error('Sidik jari belum terverifikasi');
+}
+async function listPasskeys() {
+  return q('SELECT credential_id, public_key, sign_count FROM admin_passkeys ORDER BY created_at');
 }
 
 // FITUR: Performa 2026-11-14 — hash gambar untuk endpoint lite + cache
@@ -447,6 +599,26 @@ const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS admin_sessions (
     token_hash TEXT PRIMARY KEY,
     expires_at TEXT NOT NULL
+  );
+
+  -- FITUR: Login sidik jari Admin 2026-12-20 — passkey WebAuthn yang
+  -- didaftarkan Admin (hanya bisa saat sudah login password+authenticator).
+  -- credential_id + public key (JWK) saja yang disimpan; sidik jari TIDAK
+  -- PERNAH meninggalkan HP. Passkey terikat domain (RP ID =
+  -- tokoku-a642.onrender.com): ganti domain harus daftar ulang.
+  CREATE TABLE IF NOT EXISTS admin_passkeys (
+    credential_id TEXT PRIMARY KEY,
+    public_key TEXT NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  -- Challenge WebAuthn sekali pakai (daftar/login sidik jari), kedaluwarsa
+  -- 5 menit; dihapus setelah verify, berhasil atau gagal.
+  CREATE TABLE IF NOT EXISTS admin_challenges (
+    challenge TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
   );
 
   -- FITUR: Skala 2026-11-14 — gambar disimpan SEKALI per hash konten
@@ -741,7 +913,10 @@ async function handleApi(req, res, pathname, query) {
   // (untuk menampilkan kolom kode). TIDAK membocorkan apa pun selain itu.
   if (pathname === '/api/admin/status' && req.method === 'GET') {
     const auth = await getAdminAuth();
-    return sendJson(res, 200, { hasPassword: !!auth.passwordHash, totpEnabled: auth.totpEnabled });
+    // FITUR: Login sidik jari — passkeyEnabled supaya layar login tahu
+    // apakah tombol "Masuk dengan sidik jari" perlu ditampilkan.
+    const pk = await qOne('SELECT COUNT(*) AS c FROM admin_passkeys').catch(function () { return null; });
+    return sendJson(res, 200, { hasPassword: !!auth.passwordHash, totpEnabled: auth.totpEnabled, passkeyEnabled: !!(pk && Number(pk.c) > 0) });
   }
   if (pathname === '/api/admin/login' && req.method === 'POST') {
     const ip = clientIp(req);
@@ -818,6 +993,97 @@ async function handleApi(req, res, pathname, query) {
     await setAdminSetting('admin_password_hash', hashPassword(next));
     // Keluar dari perangkat lain (sesi lain dihapus; sesi saat ini dipertahankan).
     await run('DELETE FROM admin_sessions WHERE token_hash <> ?', [sha256Hex(bearerToken(req))]);
+    return sendJson(res, 200, { ok: true });
+  }
+  // ---- Login sidik jari Admin (passkey WebAuthn) ---------------------------
+  // Daftar + hapus wajib sesi login — route di sini berada SEBELUM guard
+  // adminProtected di bawah, jadi sesi dicek eksplisit di tiap handler
+  // (adminProtected juga mencantumkannya sebagai lapisan kedua).
+  if (pathname === '/api/admin/passkey/register/options' && req.method === 'POST') {
+    if (!(await requireAdmin(req))) return sendError(res, 401, 'Sesi admin tidak valid. Silakan login lagi.');
+    const rpId = rpIdFromReq(req);
+    const existing = await listPasskeys();
+    return sendJson(res, 200, {
+      challenge: await newAdminChallenge('register'),
+      rp: { id: rpId, name: 'tokoku' },
+      user: { id: b64url(Buffer.from('tokoku-admin')), name: 'admin', displayName: 'Admin tokoku' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
+      attestation: 'none',
+      timeout: 60000,
+      excludeCredentials: existing.map(function (p) { return { type: 'public-key', id: p.credential_id }; }),
+    });
+  }
+  if (pathname === '/api/admin/passkey/register/verify' && req.method === 'POST') {
+    if (!(await requireAdmin(req))) return sendError(res, 401, 'Sesi admin tidak valid. Silakan login lagi.');
+    const body = await readBody(req);
+    try {
+      const rpId = rpIdFromReq(req);
+      const resp = (body && body.response) || {};
+      await verifyClientData(resp.clientDataJSON, 'webauthn.create', 'register', rpId);
+      const att = cborDecode(b64urlDecode(resp.attestationObject)).value;
+      if (!(att instanceof Map) || !Buffer.isBuffer(att.get('authData'))) throw new Error('Attestation tidak valid');
+      const authData = parseAuthData(att.get('authData'));
+      verifyRpAndFlags(authData, rpId);
+      if (!authData.at || !authData.credentialId || !authData.coseKey) throw new Error('Credential tidak valid');
+      const key = coseKeyToJwk(authData.coseKey);
+      await run(
+        'INSERT INTO admin_passkeys (credential_id, public_key, sign_count, created_at) VALUES (?, ?, ?, ?) ' +
+        'ON CONFLICT(credential_id) DO UPDATE SET public_key = excluded.public_key, sign_count = excluded.sign_count',
+        [b64url(authData.credentialId), JSON.stringify(key), authData.signCount, nowIso()]
+      );
+      return sendJson(res, 200, { ok: true });
+    } catch (e) {
+      return sendError(res, 400, 'Pendaftaran sidik jari gagal. Coba lagi.');
+    }
+  }
+  if (pathname === '/api/admin/passkey/login/options' && req.method === 'POST') {
+    const existing = await listPasskeys();
+    if (!existing.length) return sendError(res, 400, 'Sidik jari belum terdaftar.');
+    return sendJson(res, 200, {
+      challenge: await newAdminChallenge('login'),
+      rpId: rpIdFromReq(req),
+      allowCredentials: existing.map(function (p) { return { type: 'public-key', id: p.credential_id }; }),
+      userVerification: 'required',
+      timeout: 60000,
+    });
+  }
+  if (pathname === '/api/admin/passkey/login/verify' && req.method === 'POST') {
+    const ip = clientIp(req);
+    if (loginLocked(ip)) return sendError(res, 429, 'Terlalu banyak percobaan gagal. Coba lagi 15 menit lagi.');
+    const body = await readBody(req);
+    try {
+      const rpId = rpIdFromReq(req);
+      const resp = (body && body.response) || {};
+      const credId = String((body && (body.id || body.rawId)) || '');
+      const row = credId ? await qOne('SELECT credential_id, public_key, sign_count FROM admin_passkeys WHERE credential_id = ?', [credId]) : null;
+      if (!row) throw new Error('Credential tidak dikenal');
+      const clientDataRaw = await verifyClientData(resp.clientDataJSON, 'webauthn.get', 'login', rpId);
+      const authDataRaw = b64urlDecode(resp.authenticatorData);
+      const authData = parseAuthData(authDataRaw);
+      verifyRpAndFlags(authData, rpId);
+      const stored = JSON.parse(row.public_key);
+      const publicKey = crypto.createPublicKey({ key: stored.jwk, format: 'jwk' });
+      const signed = Buffer.concat([authDataRaw, crypto.createHash('sha256').update(clientDataRaw).digest()]);
+      const signature = b64urlDecode(resp.signature);
+      const ok = stored.alg === -7
+        ? crypto.verify('sha256', signed, { key: publicKey, dsaEncoding: 'der' }, signature)
+        : crypto.verify('sha256', signed, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, signature);
+      if (!ok) throw new Error('Tanda tangan tidak valid');
+      // sign_count diperbarui tapi tidak ditolak bila 0 (authenticator
+      // platform/HP sering selalu mengirim 0).
+      await run('UPDATE admin_passkeys SET sign_count = ? WHERE credential_id = ?', [authData.signCount, row.credential_id]).catch(function () {});
+      resetLoginRate(ip);
+      const sess = await createAdminSession();
+      return sendJson(res, 200, { ok: true, token: sess.token, expiresAt: sess.expiresAt });
+    } catch (e) {
+      recordLoginFail(ip);
+      return sendError(res, 401, 'Sidik jari tidak dikenali.');
+    }
+  }
+  if (pathname === '/api/admin/passkey/remove' && req.method === 'POST') {
+    if (!(await requireAdmin(req))) return sendError(res, 401, 'Sesi admin tidak valid. Silakan login lagi.');
+    await run('DELETE FROM admin_passkeys');
     return sendJson(res, 200, { ok: true });
   }
   // FITUR: Keamanan Admin — endpoint admin wajib sesi login; endpoint warga
