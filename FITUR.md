@@ -302,3 +302,9 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Bila Android memuat ulang halaman Admin setelah ambil foto kamera, Admin kembali ke tab Barang dan draft + pratinjau foto dipulihkan, sehingga Simpan tetap bisa dilakukan
 - [x] Draft terhapus setelah Simpan berhasil atau Batal ubah; klik Ubah barang lain mengganti draft; polling tidak menimpa form yang sedang berdraft
 - [x] Foto yang gagal diproses menampilkan pesan "Foto gagal diproses, coba ambil foto lagi." dan foto mentah besar tidak pernah dikirim apa adanya
+
+## Pencarian barang di menu Barang Admin (2026-12-20)
+- [x] Kotak "Cari barang…" di atas daftar barang Admin (di bawah form +Barang/ubah barang) menyaring daftar langsung saat mengetik berdasarkan nama, kategori, atau barcode (sebagian kata, tidak peka huruf besar/kecil)
+- [x] Jumlah hasil tampil (mis. "3 barang"); bila tidak ada yang cocok tampil "Tidak ada barang yang cocok."; tombol × mengosongkan pencarian dan menampilkan semua barang lagi
+- [x] Barang tersembunyi tetap ikut tersaring dan tampil dengan penanda "Disembunyikan"; klik Ubah dari hasil saringan bekerja seperti biasa dan pencarian tetap setelah simpan
+- [x] Mengetik tidak kehilangan fokus/kursor, dan kata pencarian dipulihkan setelah render ulang/polling; form +Barang/ubah dan draft tidak terpengaruh
