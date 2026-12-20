@@ -314,3 +314,10 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Pencarian bekerja bersama chip kategori terpilih (hasil harus cocok pencarian DAN kategori); jumlah hasil tampil (mis. "3 barang"); bila tidak ada yang cocok tampil "Tidak ada barang yang cocok."; tombol × mengosongkan pencarian
 - [x] Barang tersembunyi tidak pernah muncul di pencarian; klik barang hasil saringan tetap membuka detail + pemilih jumlah, dan tambah ke keranjang dari hasil saringan bekerja seperti biasa
 - [x] Mengetik tidak kehilangan fokus/kursor, kata pencarian dipulihkan setelah render ulang/polling, dan keranjang tidak terpengaruh
+
+## Tab kasir: Barang / Keranjang / Riwayat / Sidik jari (2026-12-20)
+- [x] Kasir tidak lagi satu frame scroll panjang: di tab Kasir Admin dan aplikasi Kasir (/kasir) ada tab di atas area kasir — Barang (cari + Scan barang + grid pilih barang), Keranjang (isi keranjang + cara bayar Tunai/QRIS/Saldo warga + kembalian/pilih warga + tombol proses), Riwayat (riwayat penjualan per tanggal + batal + cetak struk); aplikasi /kasir punya tab keempat Sidik jari (status/daftar/hapus sidik jari kasir)
+- [x] Tab Keranjang menampilkan penanda angka jumlah item keranjang, terlihat dari tab Barang; menambah barang dari grid/scan memperbarui penanda tanpa pindah tab
+- [x] Semua isian dipertahankan saat pindah tab dan saat polling: isi keranjang, cara bayar, uang dibayar, warga terpilih, kata pencarian, tanggal riwayat
+- [x] Setelah penjualan berhasil, kartu sukses + Cetak struk + Penjualan baru tampil di tab Keranjang; Penjualan baru kembali ke tab Barang
+- [x] Fungsi persis sama seperti sebelumnya (harga spesial saldo, kembalian, QRIS, batal penjualan, scan barcode, cetak struk, login PIN/sidik jari kasir) — hanya penataan tampilan, tanpa perubahan server; 4 tab muat di HP ±390px tanpa overflow
