@@ -296,3 +296,9 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 ## Ambil foto kamera di form barang Admin (2026-12-20)
 - [x] Form +Barang dan ubah barang Admin punya dua tombol foto: "Ambil foto" membuka kamera HP langsung untuk memotret barang, "Pilih dari galeri" membuka file picker seperti sebelumnya
 - [x] Keduanya masuk jalur yang sama: foto diperkecil otomatis, pratinjau langsung tampil, dan tersimpan saat menekan Simpan (termasuk mengganti foto barang yang sudah ada)
+
+## Draft form barang tahan reload kamera (2026-12-20)
+- [x] Isian form +Barang/ubah barang (nama, harga, harga spesial, harga modal, stok, kategori, barcode, mode ubah, dan foto hasil perkecilan) tersimpan otomatis sebagai draft di HP setiap berubah dan sebelum membuka kamera/galeri
+- [x] Bila Android memuat ulang halaman Admin setelah ambil foto kamera, Admin kembali ke tab Barang dan draft + pratinjau foto dipulihkan, sehingga Simpan tetap bisa dilakukan
+- [x] Draft terhapus setelah Simpan berhasil atau Batal ubah; klik Ubah barang lain mengganti draft; polling tidak menimpa form yang sedang berdraft
+- [x] Foto yang gagal diproses menampilkan pesan "Foto gagal diproses, coba ambil foto lagi." dan foto mentah besar tidak pernah dikirim apa adanya
