@@ -637,7 +637,16 @@ function renderAdminProducts(view) {
     '<div class="barcode-row"><input id="prodBarcode" placeholder="Scan atau ketik barcode kemasan">' +
     '<button type="button" class="btn btn-secondary" onclick="scanProductBarcode()">Scan</button></div>' +
     '<p class="muted" style="margin:6px 0 0">Isi sekali dengan scan kemasan barang; sesudah itu kasir bisa scan barang ini. Kosongkan bila tidak ada barcode.</p>' +
-    '<label>Foto barang</label><input type="file" accept="image/*" onchange="onProductImageChange(this)">' +
+    // FITUR: Ambil foto kamera 2026-12-20 — dua tombol foto barang:
+    // "Ambil foto" membuka kamera HP langsung (capture environment),
+    // "Pilih dari galeri" file picker biasa seperti sebelumnya.
+    // Keduanya masuk onProductImageChange yang sama (downscale +
+    // pratinjau), berlaku untuk +Barang maupun ubah barang.
+    '<label>Foto barang</label>' +
+    '<div class="photo-actions">' +
+    '<label class="btn photo-btn">📷 Ambil foto<input id="prodPhotoCamera" type="file" accept="image/*" capture="environment" hidden onchange="onProductImageChange(this)"></label>' +
+    '<label class="btn btn-secondary photo-btn">Pilih dari galeri<input id="prodPhotoGallery" type="file" accept="image/*" hidden onchange="onProductImageChange(this)"></label>' +
+    '</div>' +
     '<div id="prodPreview" class="img-preview"></div>' +
     '<button type="submit" class="btn btn-block">Simpan</button>' +
     (productEditId ? '<button type="button" class="btn btn-secondary btn-block" onclick="productEditId=null;pendingProductImage=null;render()">Batal ubah</button>' : '') +

@@ -164,6 +164,11 @@ small, .muted { color: var(--muted); }
 .chat-input-row input[type="text"] { flex: 1; }
 .img-preview { margin: 8px 0; }
 .img-preview img { max-height: 160px; border-radius: 10px; }
+/* FITUR: Ambil foto kamera — dua tombol foto barang (kamera/galeri)
+   berdampingan sama lebar di form barang Admin; label.btn membungkus
+   input file tersembunyi supaya ketukan membuka kamera/picker. */
+.photo-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.photo-btn { text-align: center; cursor: pointer; padding-left: 8px; padding-right: 8px; margin: 0; }
 /* FITUR: Bukti pembayaran — thumbnail di kartu verifikasi top-up. */
 .proof-thumb { margin: 8px 0; }
 .proof-thumb img { max-width: 140px; max-height: 140px; border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in; object-fit: cover; }
