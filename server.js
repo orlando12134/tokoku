@@ -2155,7 +2155,7 @@ async function handleApi(req, res, pathname, query) {
       return sendJson(res, 403, { ok: false, error: 'Pesanan ini bukan milik Anda' });
     }
     if (order.status !== 'baru') {
-      if (order.status === 'diproses') {
+      if (order.status === 'diproses' || order.status === 'diantar') {
         return sendJson(res, 400, { ok: false, error: 'Pesanan sudah diproses, tidak bisa dibatalkan' });
       }
       return sendJson(res, 400, { ok: false, error: `Pesanan berstatus "${order.status}", tidak bisa dibatalkan` });
@@ -2175,7 +2175,10 @@ async function handleApi(req, res, pathname, query) {
     return sendJson(res, 200, { ok: true, order: stripOrderCost(updated) });
   }
 
-  // FITUR: Admin ubah status pesanan baru → diproses → selesai
+  // FITUR: Admin ubah status pesanan. Antar ke rumah:
+  // baru → diproses → diantar ("Sedang diantar") → selesai.
+  // Ambil di toko tetap baru → diproses → selesai (tanpa "diantar";
+  // server menolak status itu untuk pesanan ambil).
   const statusMatch = pathname.match(/^\/api\/orders\/(\d+)\/status$/);
   if (statusMatch && req.method === 'POST') {
     const id = Number(statusMatch[1]);
@@ -2183,7 +2186,11 @@ async function handleApi(req, res, pathname, query) {
     if (!order) return sendError(res, 404, 'Pesanan tidak ditemukan');
     const b = await readBody(req);
     const next = String(b.status || '');
-    const allowed = { baru: ['diproses'], diproses: ['selesai'] };
+    const allowed = {
+      baru: ['diproses'],
+      diproses: [order.method === 'antar' ? 'diantar' : 'selesai'],
+      diantar: ['selesai'],
+    };
     if (!allowed[order.status] || !allowed[order.status].includes(next)) {
       return sendError(res, 400,
         `Status pesanan tidak bisa diubah dari "${order.status}" ke "${next || '(kosong)'}"`);
@@ -2513,7 +2520,7 @@ async function handleApi(req, res, pathname, query) {
   // belum terhitung. Ongkir pesanan online TIDAK masuk keuntungan.
   // Penjualan kasir batal dan pesanan dibatalkan tidak dihitung; pesanan
   // online dihitung sejak dibuat (stok + saldo sudah terpotong saat itu),
-  // status baru/diproses/selesai semua ikut.
+  // status baru/diproses/diantar/selesai semua ikut.
   // Hari = hari kalender WIB. Respons:
   //   { date, today,
   //     day: { date, kasir:{omzet,profit,unknownOmzet,unknownLines},

@@ -191,7 +191,7 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Catatan untuk toko, contoh "cth. Tolong di taruh di kranjang paket".
 - [x] Saklar on/off "Gratis ongkir bila bayar pakai saldo" di pengaturan admin (bawaan mati); keranjang menampilkan "GRATIS (bayar pakai saldo)" bila aktif.
 - [x] Warga bisa membatalkan pesanan Baru (stok dan saldo dikembalikan); tidak bisa membatalkan bila sudah Diproses (server juga menolak). Konfirmasi batal memakai modal buatan sendiri ("Ya, batalkan pesanan" / "Tidak jadi"), bukan dialog bawaan browser — tidak ada lagi `window.confirm` di kode.
-- [x] Admin memproses Baru → Diproses → Selesai; cari pesanan berdasarkan tanggal dan jam; cetak struk per pesanan.
+- [x] Admin memproses Baru → Diproses → Selesai (pesanan antar ke rumah lewat Sedang diantar sebelum Selesai, lihat bagian 2026-12-21); cari pesanan berdasarkan tanggal dan jam; cetak struk per pesanan.
 - [x] Admin melihat riwayat transaksi tiap warga terverifikasi (pesanan, top-up, total belanja).
 
 ### Chat
@@ -328,3 +328,9 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Bila tidak ada yang menipis tampil pesan "Tidak ada barang yang stoknya menipis."; tombol "← Kembali ke Beranda" untuk menutup daftar
 - [x] Ketuk satu barang di daftar langsung pindah ke tab Barang dengan form ubah barang itu terisi, supaya stok bisa ditambah lalu Simpan
 - [x] Jumlah dan daftar stok menipis terbarui sendiri lewat polling tanpa refresh
+
+## Status Sedang diantar untuk pesanan antar ke rumah (2026-12-21)
+- [x] Pesanan antar ke rumah punya status tambahan "Sedang diantar": alurnya Baru → Diproses → Sedang diantar → Selesai, dengan tombol Admin mengikuti tahap berikutnya
+- [x] Pesanan ambil di toko tetap Baru → Diproses → Selesai, tanpa tombol Sedang diantar (server juga menolak status itu untuk pesanan ambil)
+- [x] Warga melihat label "Sedang diantar" berpenanda oranye di Pesanan Saya, terbarui sendiri lewat polling, lengkap dengan keterangan "Pesanan sedang diantar ke rumah."
+- [x] Warga tetap hanya bisa membatalkan saat Baru; keuntungan pesanan yang sedang diantar tetap terhitung seperti pesanan aktif lain
