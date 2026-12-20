@@ -50,6 +50,7 @@ function setKasirToken(t) {
 // Sesi ditolak server (401) di luar endpoint login: bersihkan token dan
 // tampilkan layar login lagi (dipanggil api() di common.js).
 function onUnauthorized() {
+  closeBarcodeScanner();
   setKasirToken(null);
   kasirAuthed = false;
   resetKasirState();
@@ -134,6 +135,7 @@ async function doKasirLogin() {
   }
 }
 async function doKasirLogout() {
+  closeBarcodeScanner();
   try { await api('/kasir/logout', { method: 'POST', body: {} }); } catch (e) {}
   setKasirToken(null);
   kasirAuthed = false;
@@ -438,6 +440,10 @@ async function render() {
         '<button type="button" class="btn btn-secondary btn-small" onclick="kasirLastSale=null;render()">Penjualan baru</button></div></div>'
       : '') +
     '<div class="card"><h2>Pilih barang</h2>' +
+    // FITUR: Scan barcode kasir 2026-12-20 — tombol scan kamera yang
+    // jelas terlihat; hasil scan dicocokkan ke daftar barang yang sudah
+    // dimuat (termasuk hidden) dan langsung masuk keranjang.
+    '<button type="button" class="btn btn-block" style="margin:0 0 10px" onclick="kasirScan()">Scan barang</button>' +
     '<input type="search" placeholder="Cari barang..." value="' + esc(kasirSearch) + '" oninput="kasirSearchInput(this)">' +
     '<div id="kasirGrid" style="margin-top:10px">' + kasirGridHtml() + '</div></div>' +
     '<div class="card" id="kasirCartBox">' + kasirCartHtml() + '</div>' +
@@ -455,11 +461,33 @@ function kasirSearchInput(el) {
 }
 function kasirAdd(id) {
   var p = findProduct(id);
-  if (!p) return;
+  if (!p) return false;
   var cur = kasirCart[id] || 0;
-  if (cur >= (Number(p.stock) || 0)) { toast('Stok "' + p.name + '" tidak cukup.', false); return; }
+  if (cur >= (Number(p.stock) || 0)) { toast('Stok "' + p.name + '" tidak cukup.', false); return false; }
   kasirCart[id] = cur + 1;
   kasirRefresh();
+  return true;
+}
+// FITUR: Scan barcode kasir 2026-12-20 — buka kamera (helper bersama di
+// common.js), cocokkan barcode ke daftar barang yang sudah dimuat
+// (termasuk barang hidden). Ketemu -> tambah 1 ke keranjang (stok
+// dihormati kasirAdd), kamera tetap terbuka untuk barang berikutnya
+// dengan jeda anti-dobel dari helper. Tidak ketemu -> pesan di overlay,
+// kamera tetap terbuka. Browser tanpa BarcodeDetector / izin kamera
+// ditolak -> pesan jelas dari helper, kasir manual tetap jalan.
+function kasirScan() {
+  openBarcodeScanner({
+    title: 'Scan barang',
+    hint: 'Arahkan kamera ke barcode kemasan. Barang yang terbaca langsung masuk keranjang.',
+    continuous: true,
+    onCode: function (code) {
+      var p = products.find(function (x) { return x.barcode && String(x.barcode) === code; });
+      if (!p) return 'Barcode tidak dikenal: ' + code;
+      if (!kasirAdd(p.id)) return 'Stok "' + p.name + '" habis/tidak cukup, tidak ditambah.';
+      toast(p.name + ' masuk keranjang (' + (kasirCart[p.id] || 0) + ').');
+      return p.name + ' masuk keranjang (' + (kasirCart[p.id] || 0) + '). Scan barang berikutnya atau tekan Tutup.';
+    }
+  });
 }
 function kasirSetQty(id, qty) {
   var p = findProduct(id);

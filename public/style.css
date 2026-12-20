@@ -231,3 +231,17 @@ small, .muted { color: var(--muted); }
 .app-header.kasir-header { background: #b45309; }
 .splash.kasir-splash { background: #b45309; }
 .kasir-view { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+
+/* FITUR: Scan barcode kasir 2026-12-20 — overlay kamera layar penuh
+   (di atas nav/modal, di bawah toast supaya pesan tetap terlihat),
+   bingkai panduan di tengah, baris status hasil scan di bawah. */
+.scan-overlay { position: fixed; inset: 0; z-index: 85; background: #000; color: #fff; display: flex; flex-direction: column; }
+.scan-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: calc(12px + env(safe-area-inset-top, 0px)) 14px 12px; }
+.scan-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.scan-stage video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-frame { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(78vw, 340px); height: 150px; border: 3px solid #ffd75e; border-radius: 14px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); pointer-events: none; }
+.scan-status { margin: 0; padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px)); text-align: center; font-weight: 700; line-height: 1.45; }
+/* Field barcode + tombol Scan berdampingan di form barang Admin. */
+.barcode-row { display: flex; gap: 8px; align-items: stretch; }
+.barcode-row input { flex: 1; min-width: 0; }
+.barcode-row .btn { flex: none; }

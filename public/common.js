@@ -373,7 +373,8 @@ function mergeChatImages(msgs) {
 function productsKey() {
   return JSON.stringify(products.map(function (p) {
     return [p.id, p.name, p.price, p.specialPrice, p.stock, p.category, p.visible, p.imageHash || null,
-      (p.costPrice === undefined ? null : p.costPrice)];
+      (p.costPrice === undefined ? null : p.costPrice),
+      (p.barcode === undefined ? null : p.barcode)];
   }));
 }
 function wargaKey(list) {
@@ -474,6 +475,135 @@ function todayWibStr() { return new Date(Date.now() + 7 * 3600 * 1000).toISOStri
 function effPrice(p, payment) { // FITUR: harga spesial bila bayar pakai saldo
   if (payment === 'saldo' && p.specialPrice != null && Number(p.specialPrice) > 0) return Number(p.specialPrice);
   return Number(p.price) || 0;
+}
+
+// FITUR: Scan barcode kasir 2026-12-20 — helper kamera + deteksi barcode
+// bersama untuk aplikasi Kasir (/kasir) dan Admin (tab Kasir + form
+// barang), supaya logika kamera/deteksi hanya satu tempat. Memakai
+// BarcodeDetector bawaan Chrome Android (TANPA library CDN). Browser
+// tanpa BarcodeDetector / izin kamera ditolak / bukan konteks aman ->
+// pesan jelas Bahasa Indonesia dan kasir tetap bisa dipakai manual.
+// Overlay ditempel ke <body> (di luar #view) supaya render ulang tidak
+// mematikannya; polling Admin juga melewati siklusnya selama overlay
+// terbuka (lihat pollLive di admin.js). Halaman warga tidak memakai
+// helper ini, perilakunya tidak berubah.
+// openBarcodeScanner({ title, hint, continuous, onCode }):
+// - continuous=true (kasir): kamera tetap terbuka untuk barang
+//   berikutnya; onCode(code) mengembalikan teks status yang ditampilkan
+//   di overlay; barcode sama dalam jeda ~1,2 detik diabaikan
+//   (anti-dobel selagi kemasan masih di depan kamera).
+// - continuous=false (form barang): overlay ditutup lalu onCode(code)
+//   dipanggil sekali.
+var scanState = null; // { stream, timer, busy, lastCode, lastAt, opts }
+function scanOverlayOpen() { return !!scanState; }
+function scanSupported() {
+  return (typeof window.BarcodeDetector === 'function') &&
+    !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+}
+function closeBarcodeScanner() {
+  if (!scanState) return;
+  var st = scanState;
+  scanState = null;
+  if (st.timer) clearInterval(st.timer);
+  // Matikan kamera sepenuhnya (semua track berhenti, lampu kamera mati).
+  if (st.stream) st.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+  var ov = $('scanOverlay');
+  if (ov) {
+    var v = ov.querySelector('video');
+    if (v) { try { v.pause(); } catch (e) {} v.srcObject = null; }
+    ov.remove();
+  }
+}
+async function openBarcodeScanner(opts) {
+  opts = opts || {};
+  if (scanState) return false;
+  if (!window.isSecureContext) {
+    toast('Scan barcode butuh koneksi aman (HTTPS). Buka tokoku dari alamat resminya di Chrome.', false);
+    return false;
+  }
+  if (!scanSupported()) {
+    toast('Browser ini tidak mendukung scan barcode. Buka dari Chrome di HP.', false);
+    return false;
+  }
+  var stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment' }, audio: false
+    });
+  } catch (e) {
+    var name = (e && e.name) || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      toast('Izin kamera ditolak. Izinkan kamera untuk situs ini di pengaturan Chrome, lalu coba lagi.', false);
+    } else if (name === 'NotFoundError' || name === 'OverconstrainedError' || name === 'NotReadableError') {
+      toast('Kamera tidak ditemukan atau sedang dipakai aplikasi lain.', false);
+    } else {
+      toast('Kamera tidak bisa dibuka: ' + ((e && e.message) || e), false);
+    }
+    return false;
+  }
+  var detector;
+  try {
+    detector = new BarcodeDetector({
+      formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code']
+    });
+  } catch (e) {
+    try { detector = new BarcodeDetector(); }
+    catch (e2) {
+      stream.getTracks().forEach(function (t) { try { t.stop(); } catch (err) {} });
+      toast('Browser ini tidak mendukung scan barcode. Buka dari Chrome di HP.', false);
+      return false;
+    }
+  }
+  var ov = document.createElement('div');
+  ov.id = 'scanOverlay';
+  ov.className = 'scan-overlay';
+  ov.innerHTML =
+    '<div class="scan-head"><b>' + esc(opts.title || 'Scan barcode') + '</b>' +
+    '<button type="button" class="btn btn-secondary btn-small" onclick="closeBarcodeScanner()">Tutup</button></div>' +
+    '<div class="scan-stage"><video id="scanVideo" autoplay muted playsinline></video>' +
+    '<div class="scan-frame" aria-hidden="true"></div></div>' +
+    '<p id="scanStatus" class="scan-status">' +
+    esc(opts.hint || 'Arahkan kamera ke barcode kemasan barang.') + '</p>';
+  document.body.appendChild(ov);
+  var video = ov.querySelector('video');
+  video.srcObject = stream;
+  try { await video.play(); } catch (e) {}
+  scanState = { stream: stream, timer: null, busy: false, lastCode: null, lastAt: 0, opts: opts };
+  scanState.timer = setInterval(function () { scanDetectTick(detector, video); }, 250);
+  return true;
+}
+async function scanDetectTick(detector, video) {
+  var st = scanState;
+  if (!st || st.busy) return;
+  if (!video || video.readyState < 2) return;
+  st.busy = true;
+  try {
+    var found = await detector.detect(video);
+    if (!scanState || scanState !== st) return; // overlay sudah ditutup
+    if (found && found.length && found[0].rawValue) {
+      var code = String(found[0].rawValue).trim();
+      var now = Date.now();
+      // Jeda anti-dobel ~1,2 detik untuk barcode yang sama.
+      if (code && !(code === st.lastCode && now - st.lastAt < 1200)) {
+        st.lastCode = code;
+        st.lastAt = now;
+        try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
+        if (st.opts.continuous) {
+          var msg = null;
+          try { msg = st.opts.onCode ? st.opts.onCode(code) : null; } catch (e) { msg = null; }
+          var statusEl = $('scanStatus');
+          if (statusEl && scanState === st) {
+            statusEl.textContent = msg || ('Barcode terbaca: ' + code);
+          }
+        } else {
+          var cb = st.opts.onCode;
+          closeBarcodeScanner();
+          if (cb) cb(code);
+        }
+      }
+    }
+  } catch (e) { /* frame ini gagal dideteksi — coba lagi tick berikut */ }
+  finally { if (scanState === st) st.busy = false; }
 }
 
 // FITUR: chat — lampirkan gambar (pratinjau) lalu kirim teks/gambar

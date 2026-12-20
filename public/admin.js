@@ -84,6 +84,7 @@ function bufToB64url(buf) {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 function onUnauthorized() {
+  closeBarcodeScanner();
   setAdminToken(null);
   adminAuthed = false;
   renderLogin();
@@ -427,6 +428,10 @@ function startLivePoll() {
 }
 async function pollLive() {
   if (!adminAuthed) return; // FITUR: Keamanan Admin — polling hanya setelah login
+  // FITUR: Scan barcode kasir — jangan bangun ulang tampilan selama
+  // overlay kamera terbuka (form barang/tab Kasir di bawahnya harus
+  // utuh); siklus ini dilewati, polling berikut jalan lagi.
+  if (scanOverlayOpen()) return;
   if (pollBusy) return; // FITUR: Performa — jangan tumpuk siklus polling bila siklus sebelumnya belum selesai
   pollBusy = true;
   try {
@@ -625,6 +630,13 @@ function renderAdminProducts(view) {
     '<label>Harga modal (Rp, opsional)</label><input id="prodCost" type="number" min="0" placeholder="Harga beli dari supplier, untuk hitung keuntungan">' +
     '<label>Stok</label><input id="prodStock" type="number" min="0" required>' +
     '<label>Kategori</label><input id="prodCategory" placeholder="cth. Sembako">' +
+    // FITUR: Scan barcode kasir 2026-12-20 — barcode kemasan opsional,
+    // diisi sekali (scan tombol di sampingnya atau ketik) supaya kasir
+    // bisa scan barang ini; harus unik antar barang (dicek server).
+    '<label>Barcode (opsional)</label>' +
+    '<div class="barcode-row"><input id="prodBarcode" placeholder="Scan atau ketik barcode kemasan">' +
+    '<button type="button" class="btn btn-secondary" onclick="scanProductBarcode()">Scan</button></div>' +
+    '<p class="muted" style="margin:6px 0 0">Isi sekali dengan scan kemasan barang; sesudah itu kasir bisa scan barang ini. Kosongkan bila tidak ada barcode.</p>' +
     '<label>Foto barang</label><input type="file" accept="image/*" onchange="onProductImageChange(this)">' +
     '<div id="prodPreview" class="img-preview"></div>' +
     '<button type="submit" class="btn btn-block">Simpan</button>' +
@@ -636,13 +648,16 @@ function renderAdminProducts(view) {
         // FITUR: Kasir + Keuntungan — harga modal tampil di daftar Admin
         // (atau penanda belum diisi supaya gampang dilengkapi).
         ' · Modal: ' + (p.costPrice != null ? fmtRp(p.costPrice) : '<b>belum diisi</b>') +
-        ' · Stok: ' + esc(p.stock) + (p.category ? ' · ' + esc(p.category) : '') + '</p>' +
+        ' · Stok: ' + esc(p.stock) + (p.category ? ' · ' + esc(p.category) : '') +
+        // FITUR: Scan barcode kasir — barcode tampil kecil di daftar
+        // Admin bila sudah diisi (penanda barang bisa di-scan di kasir).
+        (p.barcode ? '<br><span class="muted">Barcode: ' + esc(p.barcode) + '</span>' : '') + '</p>' +
         '<div class="row"><button type="button" class="btn btn-secondary btn-small" onclick="editProduct(' + p.id + ')">Ubah</button>' +
         '<button type="button" class="btn btn-secondary btn-small" onclick="toggleProductVisible(' + p.id + ',' + (p.visible === 0 || p.visible === false ? 1 : 0) + ')">' + (p.visible === 0 || p.visible === false ? 'Tampilkan' : 'Sembunyikan') + '</button></div></div>';
     }).join('') + '</div>';
   if (productEditId) {
     var p = findProduct(productEditId);
-    if (p) { $('prodName').value = p.name || ''; $('prodPrice').value = p.price || 0; $('prodSpecial').value = p.specialPrice || ''; $('prodCost').value = (p.costPrice != null ? p.costPrice : ''); $('prodStock').value = p.stock || 0; $('prodCategory').value = p.category || ''; var pvImg = photoSrc(p.imageHash, p.image); if (pvImg) $('prodPreview').innerHTML = '<img src="' + esc(pvImg) + '" alt="Foto barang">'; }
+    if (p) { $('prodName').value = p.name || ''; $('prodPrice').value = p.price || 0; $('prodSpecial').value = p.specialPrice || ''; $('prodCost').value = (p.costPrice != null ? p.costPrice : ''); $('prodStock').value = p.stock || 0; $('prodCategory').value = p.category || ''; $('prodBarcode').value = p.barcode || ''; var pvImg = photoSrc(p.imageHash, p.image); if (pvImg) $('prodPreview').innerHTML = '<img src="' + esc(pvImg) + '" alt="Foto barang">'; }
   }
 }
 function onProductImageChange(input) {
@@ -654,6 +669,21 @@ function onProductImageChange(input) {
   });
 }
 function editProduct(id) { productEditId = id; pendingProductImage = null; render(); }
+// FITUR: Scan barcode kasir 2026-12-20 — tombol Scan di form barang:
+// buka kamera (helper bersama common.js), hasil scan mengisi field
+// Barcode lalu overlay tertutup; Admin tinggal menekan Simpan.
+function scanProductBarcode() {
+  openBarcodeScanner({
+    title: 'Scan barcode barang',
+    hint: 'Arahkan kamera ke barcode kemasan barang ini.',
+    continuous: false,
+    onCode: function (code) {
+      var el = $('prodBarcode');
+      if (el) el.value = code;
+      toast('Barcode terisi: ' + code);
+    }
+  });
+}
 async function toggleProductVisible(id, visible) {
   try { await api('/products/' + id, { method: 'PUT', body: { visible: visible } }); toast(visible ? 'Barang ditampilkan.' : 'Barang disembunyikan.'); render(); }
   catch (err) { toast('Gagal mengubah barang: ' + err.message, false); }
@@ -669,6 +699,9 @@ async function submitProduct(e) {
     costPrice: $('prodCost').value ? Number($('prodCost').value) : null,
     stock: Number($('prodStock').value) || 0,
     category: $('prodCategory').value.trim() || undefined,
+    // FITUR: Scan barcode kasir — barcode: kosong dikirim null supaya
+    // bisa dikosongkan lagi saat mengubah barang; unik dicek server.
+    barcode: $('prodBarcode').value.trim() || null,
     image: pendingProductImage || undefined
   };
   if (!body.name) { toast('Nama barang wajib diisi.', false); return; }
@@ -1021,6 +1054,10 @@ async function renderAdminKasir(view) {
         '<button type="button" class="btn btn-secondary btn-small" onclick="kasirLastSale=null;render()">Penjualan baru</button></div></div>'
       : '') +
     '<div class="card"><h2>Pilih barang</h2>' +
+    // FITUR: Scan barcode kasir 2026-12-20 — tombol scan kamera yang
+    // jelas terlihat; hasil scan dicocokkan ke daftar barang yang sudah
+    // dimuat (termasuk hidden) dan langsung masuk keranjang.
+    '<button type="button" class="btn btn-block" style="margin:0 0 10px" onclick="kasirScan()">Scan barang</button>' +
     '<input type="search" placeholder="Cari barang..." value="' + esc(kasirSearch) + '" oninput="kasirSearchInput(this)">' +
     '<div id="kasirGrid" style="margin-top:10px">' + kasirGridHtml() + '</div></div>' +
     '<div class="card" id="kasirCartBox">' + kasirCartHtml() + '</div>' +
@@ -1036,11 +1073,33 @@ function kasirSearchInput(el) {
 }
 function kasirAdd(id) {
   var p = findProduct(id);
-  if (!p) return;
+  if (!p) return false;
   var cur = kasirCart[id] || 0;
-  if (cur >= (Number(p.stock) || 0)) { toast('Stok "' + p.name + '" tidak cukup.', false); return; }
+  if (cur >= (Number(p.stock) || 0)) { toast('Stok "' + p.name + '" tidak cukup.', false); return false; }
   kasirCart[id] = cur + 1;
   kasirRefresh();
+  return true;
+}
+// FITUR: Scan barcode kasir 2026-12-20 — buka kamera (helper bersama di
+// common.js), cocokkan barcode ke daftar barang yang sudah dimuat
+// (termasuk barang hidden). Ketemu -> tambah 1 ke keranjang (stok
+// dihormati kasirAdd), kamera tetap terbuka untuk barang berikutnya
+// dengan jeda anti-dobel dari helper. Tidak ketemu -> pesan di overlay,
+// kamera tetap terbuka. Browser tanpa BarcodeDetector / izin kamera
+// ditolak -> pesan jelas dari helper, kasir manual tetap jalan.
+function kasirScan() {
+  openBarcodeScanner({
+    title: 'Scan barang',
+    hint: 'Arahkan kamera ke barcode kemasan. Barang yang terbaca langsung masuk keranjang.',
+    continuous: true,
+    onCode: function (code) {
+      var p = products.find(function (x) { return x.barcode && String(x.barcode) === code; });
+      if (!p) return 'Barcode tidak dikenal: ' + code;
+      if (!kasirAdd(p.id)) return 'Stok "' + p.name + '" habis/tidak cukup, tidak ditambah.';
+      toast(p.name + ' masuk keranjang (' + (kasirCart[p.id] || 0) + ').');
+      return p.name + ' masuk keranjang (' + (kasirCart[p.id] || 0) + '). Scan barang berikutnya atau tekan Tutup.';
+    }
+  });
 }
 function kasirSetQty(id, qty) {
   var p = findProduct(id);
