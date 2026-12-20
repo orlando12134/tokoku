@@ -243,3 +243,15 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Foto katalog lazy-load (baru diunduh saat di-scroll)
 - [x] Snapshot pesanan menyimpan hash foto saja (riwayat tidak menduplikasi bytes foto)
 - [x] Backfill gambar lama ke tabel images saat start (sekali saja)
+
+## Kasir + Keuntungan (2026-12-20)
+- [x] Menu Kasir di Admin untuk penjualan langsung di toko: cari + ketuk barang dari katalog yang sama, keranjang dengan jumlah/subtotal/total, stok berkurang otomatis (katalog warga ikut akurat)
+- [x] Bayar Tunai (input uang dibayar + tombol uang pas/pecahan, kembalian terhitung), QRIS (gambar QRIS toko tampil, tombol "Tandai lunas"), atau Saldo warga (pilih warga terverifikasi, saldo tampil, harga berubah ke harga spesial saldo)
+- [x] Harga penjualan selalu dihitung server dari database (klien hanya mengirim barang + jumlah); jual melebihi stok ditolak; saldo warga terpotong atomik bersama stok
+- [x] Cetak struk penjualan kasir (pola struk pesanan, fetch + token); riwayat penjualan kasir per tanggal dengan total + rincian per cara bayar; batalkan penjualan dengan modal konfirmasi (stok + saldo kembali, pembatalan kedua ditolak)
+- [x] Kolom Harga modal di form +Barang/ubah barang (boleh kosong); daftar barang Admin menampilkan harga modal / penanda "belum diisi"
+- [x] Menu Keuntungan (label nav "Untung" supaya 8 tab muat di HP): keuntungan per hari dipisah Kasir vs Pesanan online + total, daftar 7/30 hari terakhir (ketuk tanggal untuk rincian), keuntungan per barang periode hari ini/7/30 hari (terjual, omzet, keuntungan, urut terbesar)
+- [x] Keuntungan = (harga dikenakan − harga modal snapshot) × jumlah; ongkir tidak dihitung; penjualan/pesanan yang dibatalkan tidak dihitung
+- [x] Barang/baris yang harga modalnya belum diisi dilaporkan jelas sebagai "belum terhitung" (omzet + daftar barangnya + peringatan daftar barang yang modalnya kosong), bukan nol diam-diam
+- [x] Harga modal tidak pernah dikirim ke warga: katalog warga dan respons pesanan warga bersih dari harga modal; hanya endpoint Admin yang menyertakannya
+- [x] Hari laporan memakai hari kalender WIB; navigasi bawah Admin 8 tab tetap muat di HP ±390px

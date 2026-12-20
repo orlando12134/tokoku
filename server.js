@@ -245,6 +245,16 @@ function adminProtected(pathname, method) {
   if (/^\/api\/orders\/\d+\/struk$/.test(pathname) && method === 'GET') return true;
   if (pathname === '/api/chat/threads' && method === 'GET') return true;
   if (pathname === '/api/chat/threads/lite' && method === 'GET') return true;
+  // FITUR: Kasir + Keuntungan 2026-12-20 — daftar produk Admin (memuat
+  // harga modal), penjualan kasir, struk kasir, dan laporan keuntungan
+  // semuanya wajib sesi login admin. Katalog warga (/api/products) TIDAK
+  // pernah menyertakan harga modal.
+  if (pathname === '/api/admin/products' && method === 'GET') return true;
+  if (pathname === '/api/admin/products/lite' && method === 'GET') return true;
+  if (pathname === '/api/sales' && (method === 'GET' || method === 'POST')) return true;
+  if (/^\/api\/sales\/\d+\/cancel$/.test(pathname) && method === 'POST') return true;
+  if (/^\/api\/sales\/\d+\/struk$/.test(pathname) && method === 'GET') return true;
+  if (pathname === '/api/profit' && method === 'GET') return true;
   return false;
 }
 // Seed/reset dari env saat start (lihat komentar blok di atas).
@@ -274,9 +284,28 @@ function imgHash(s) {
   try { return crypto.createHash('md5').update(String(s)).digest('hex').slice(0, 12); }
   catch (e) { return null; }
 }
-function withProductHash(p) {
+// FITUR: Kasir + Keuntungan 2026-12-20 — serializer produk.
+// Harga modal (cost_price) adalah data internal toko: HANYA boleh keluar
+// lewat endpoint Admin (/api/admin/products*, respons POST/PUT produk yang
+// sudah wajib sesi admin). Katalog warga (/api/products, /api/products/lite)
+// memakai publicProduct yang TIDAK PERNAH menyertakan harga modal dalam
+// bentuk apa pun. Jangan kembalikan baris produk mentah (SELECT *) ke
+// klien — kolom baru apa pun akan ikut bocor.
+function publicProduct(p, lite) {
   if (!p) return p;
-  return { ...p, imageHash: imgHash(p.image) };
+  const out = {
+    id: p.id, name: p.name, price: p.price, specialPrice: p.specialPrice,
+    stock: p.stock, category: p.category, visible: p.visible,
+    imageHash: imgHash(p.image),
+  };
+  if (!lite) out.image = p.image || null;
+  return out;
+}
+function adminProduct(p, lite) {
+  if (!p) return p;
+  const out = publicProduct(p, lite);
+  out.costPrice = (p.cost_price === undefined ? null : p.cost_price);
+  return out;
 }
 // FITUR: Skala 2026-11-14 — simpan gambar sekali per hash ke tabel images
 // (INSERT OR IGNORE, idempotent). Dipanggil di setiap endpoint tulis yang
@@ -306,8 +335,27 @@ function orderWithHash(order, lite) {
     // (bukan bytes foto penuh); pesanan lama masih membawa bytes → hash
     // dihitung dari bytes itu. Klien mengambil fotonya lewat /api/img/:hash.
     const h = it.imageHash || imgHash(it.image);
-    if (lite) return { ...it, image: undefined, imageHash: h };
-    return { ...it, imageHash: h };
+    // FITUR: Kasir + Keuntungan 2026-12-20 — snapshot pesanan menyimpan
+    // costPrice (harga modal saat pesanan dibuat) untuk hitungan
+    // keuntungan di server, tapi field itu TIDAK PERNAH dikirim ke klien
+    // mana pun (termasuk Admin — laporan keuntungan membaca DB langsung).
+    const clean = { ...it };
+    delete clean.costPrice;
+    if (lite) return { ...clean, image: undefined, imageHash: h };
+    return { ...clean, imageHash: h };
+  });
+  return { ...order, items: JSON.stringify(items) };
+}
+// FITUR: Kasir + Keuntungan 2026-12-20 — buang costPrice dari snapshot
+// pesanan pada respons yang mengembalikan baris pesanan apa adanya
+// (buat pesanan, batalkan pesanan, ubah status). Tanpa ini harga modal
+// bocor ke warga lewat respons pesanan mereka sendiri.
+function stripOrderCost(order) {
+  if (!order) return order;
+  const items = parseOrderItems(order.items).map(function (it) {
+    const clean = { ...it };
+    delete clean.costPrice;
+    return clean;
   });
   return { ...order, items: JSON.stringify(items) };
 }
@@ -409,6 +457,39 @@ const SCHEMA_SQL = `
     hash TEXT PRIMARY KEY,
     data TEXT NOT NULL
   );
+
+  -- FITUR: Kasir + Keuntungan 2026-12-20 — penjualan langsung di toko
+  -- (kasir Admin), terintegrasi katalog/stok yang sama dengan pesanan
+  -- online. payment_method: 'tunai' | 'qris' | 'saldo'. warga_id hanya
+  -- terisi bila bayar pakai saldo warga. paid_amount/change_amount hanya
+  -- untuk tunai (uang dibayar + kembalian). status: 'selesai' | 'batal'
+  -- (batal mengembalikan stok + saldo, tidak masuk hitungan keuntungan).
+  CREATE TABLE IF NOT EXISTS sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    payment_method TEXT NOT NULL,
+    warga_id INTEGER NULL,
+    total INTEGER NOT NULL,
+    paid_amount INTEGER NULL,
+    change_amount INTEGER NULL,
+    status TEXT NOT NULL DEFAULT 'selesai',
+    created_at TEXT NOT NULL
+  );
+
+  -- Baris penjualan kasir: snapshot nama/harga dikenakan/harga modal/hash
+  -- foto saat penjualan terjadi (sama seperti snapshot pesanan online),
+  -- supaya riwayat + keuntungan tidak berubah walau barang diubah admin.
+  -- cost_price NULL = harga modal belum diisi → keuntungan baris itu
+  -- dilaporkan "belum terhitung", bukan nol.
+  CREATE TABLE IF NOT EXISTS sale_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    price INTEGER NOT NULL,
+    cost_price INTEGER NULL,
+    qty INTEGER NOT NULL,
+    image_hash TEXT NULL
+  );
 `;
 
 // FITUR: Inisialisasi database saat start — skema + migrasi + settings default.
@@ -430,6 +511,15 @@ async function initDb() {
   try {
     await client.execute('ALTER TABLE topups ADD COLUMN proof TEXT NULL');
   } catch { /* kolom proof sudah ada */ }
+
+  // FITUR: Kasir + Keuntungan 2026-12-20 — migrasi AMAN: kolom harga modal
+  // products.cost_price (nullable) hanya bila belum ada. Barang lama tetap
+  // utuh dengan cost_price = NULL (keuntungannya "belum terhitung" sampai
+  // Admin mengisi harga modalnya). Tabel sales/sale_items dibuat lewat
+  // SCHEMA_SQL (CREATE TABLE IF NOT EXISTS) di atas.
+  try {
+    await client.execute('ALTER TABLE products ADD COLUMN cost_price INTEGER NULL');
+  } catch { /* kolom cost_price sudah ada */ }
 
   // FITUR: Skala 2026-11-14 — backfill tabel images dari gambar yang sudah
   // ada (produk, foto warga, pesan chat, bukti top-up, snapshot pesanan).
@@ -475,6 +565,30 @@ async function initDb() {
 // ============================================================================
 function nowIso() {
   return new Date().toISOString();
+}
+
+// FITUR: Kasir + Keuntungan 2026-12-20 — tanggal "per hari" memakai hari
+// kalender WIB (UTC+7, zona toko), BUKAN tanggal UTC dari createdAt:
+// penjualan jam 19.00 WIB harus masuk hari itu juga, bukan hari sebelumnya
+// (19.00 WIB = 12.00 UTC masih hari yang sama, tapi 00.30 WIB = 17.30 UTC
+// hari sebelumnya). created_at tetap disimpan ISO UTC seperti tabel lain;
+// pengelompokan harinya yang digeser +7 jam.
+const WIB_OFFSET_MS = 7 * 3600 * 1000;
+function wibDateOf(iso) {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  return new Date(t + WIB_OFFSET_MS).toISOString().slice(0, 10);
+}
+function todayWib() {
+  return new Date(Date.now() + WIB_OFFSET_MS).toISOString().slice(0, 10);
+}
+function addDaysWib(dateStr, n) {
+  const t = Date.parse(dateStr + 'T00:00:00.000Z');
+  return new Date(t + n * 24 * 3600 * 1000).toISOString().slice(0, 10);
+}
+function isValidDateStr(s) {
+  return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) &&
+    Number.isFinite(Date.parse(s + 'T00:00:00.000Z'));
 }
 
 function sendJson(res, status, obj) {
@@ -745,11 +859,12 @@ async function handleApi(req, res, pathname, query) {
   }
 
   // ---- Produk --------------------------------------------------------------
+  // Katalog warga (publik): TIDAK PERNAH menyertakan harga modal.
   if (pathname === '/api/products' && req.method === 'GET') {
     const rows = await q(
       'SELECT * FROM products ORDER BY name COLLATE NOCASE ASC'
     );
-    return sendJson(res, 200, rows.map(withProductHash));
+    return sendJson(res, 200, rows.map(function (p) { return publicProduct(p, false); }));
   }
   // FITUR: Performa 2026-11-14 — daftar produk ringan tanpa bytes gambar
   // (dipakai refresh/polling; gambar diambil dari cache klien menurut
@@ -759,13 +874,22 @@ async function handleApi(req, res, pathname, query) {
     const rows = await q(
       'SELECT * FROM products ORDER BY name COLLATE NOCASE ASC'
     );
-    return sendJson(res, 200, rows.map(function (p) {
-      return {
-        id: p.id, name: p.name, price: p.price, specialPrice: p.specialPrice,
-        stock: p.stock, category: p.category, visible: p.visible,
-        imageHash: imgHash(p.image),
-      };
-    }));
+    return sendJson(res, 200, rows.map(function (p) { return publicProduct(p, true); }));
+  }
+  // FITUR: Kasir + Keuntungan 2026-12-20 — daftar produk Admin (wajib sesi,
+  // lihat adminProtected): sama seperti katalog warga tapi menyertakan
+  // costPrice (harga modal) untuk form barang, kasir, dan keuntungan.
+  if (pathname === '/api/admin/products' && req.method === 'GET') {
+    const rows = await q(
+      'SELECT * FROM products ORDER BY name COLLATE NOCASE ASC'
+    );
+    return sendJson(res, 200, rows.map(function (p) { return adminProduct(p, false); }));
+  }
+  if (pathname === '/api/admin/products/lite' && req.method === 'GET') {
+    const rows = await q(
+      'SELECT * FROM products ORDER BY name COLLATE NOCASE ASC'
+    );
+    return sendJson(res, 200, rows.map(function (p) { return adminProduct(p, true); }));
   }
   if (pathname === '/api/products' && req.method === 'POST') {
     const b = await readBody(req);
@@ -776,20 +900,28 @@ async function handleApi(req, res, pathname, query) {
     if (stock === null || stock < 0) return sendError(res, 400, 'Stok tidak valid');
     const special = b.specialPrice === null || b.specialPrice === undefined || b.specialPrice === ''
       ? null : toInt(b.specialPrice);
+    // FITUR: Kasir + Keuntungan — harga modal opsional (boleh kosong =
+    // belum diisi); bila diisi harus bilangan >= 0.
+    let costPrice = null;
+    if (b.costPrice !== null && b.costPrice !== undefined && b.costPrice !== '') {
+      costPrice = toInt(b.costPrice);
+      if (costPrice === null || costPrice < 0) return sendError(res, 400, 'Harga modal tidak valid');
+    }
     const info = await run(
-      'INSERT INTO products (name, price, specialPrice, stock, category, image, visible) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO products (name, price, specialPrice, stock, category, image, visible, cost_price) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [
         String(b.name).trim(), toInt(b.price), special, stock,
         b.category ? String(b.category) : '',
         b.image ? String(b.image) : null,
         b.visible === undefined ? 1 : (b.visible ? 1 : 0),
+        costPrice,
       ]
     );
     const row = await qOne('SELECT * FROM products WHERE id = ?', [numId(info.lastInsertRowid)]);
     // FITUR: Skala 2026-11-14 — daftarkan foto ke tabel images (cache URL).
     if (b.image) await storeImage(String(b.image));
-    return sendJson(res, 201, row);
+    return sendJson(res, 201, adminProduct(row, false));
   }
   const productIdMatch = pathname.match(/^\/api\/products\/(\d+)$/);
   if (productIdMatch && req.method === 'PUT') {
@@ -808,19 +940,31 @@ async function handleApi(req, res, pathname, query) {
     if (b.specialPrice === undefined) special = existing.specialPrice;
     else if (b.specialPrice === null || b.specialPrice === '') special = null;
     else special = toInt(b.specialPrice);
+    // FITUR: Kasir + Keuntungan — harga modal: tidak dikirim = tetap;
+    // null/kosong = dikosongkan (belum diisi); selain itu bilangan >= 0.
+    let costPrice;
+    if (b.costPrice === undefined) costPrice = existing.cost_price;
+    else if (b.costPrice === null || b.costPrice === '') costPrice = null;
+    else {
+      costPrice = toInt(b.costPrice);
+      if (costPrice === null || costPrice < 0) {
+        return sendError(res, 400, 'Harga modal tidak valid');
+      }
+    }
     await run(
-      'UPDATE products SET name=?, price=?, specialPrice=?, stock=?, category=?, image=?, visible=? WHERE id=?',
+      'UPDATE products SET name=?, price=?, specialPrice=?, stock=?, category=?, image=?, visible=?, cost_price=? WHERE id=?',
       [
         name, price, special, stock,
         b.category !== undefined ? String(b.category) : existing.category,
         b.image !== undefined ? (b.image ? String(b.image) : null) : existing.image,
         b.visible !== undefined ? (b.visible ? 1 : 0) : existing.visible,
+        costPrice,
         id,
       ]
     );
     // FITUR: Skala 2026-11-14 — daftarkan foto baru ke tabel images.
     if (b.image) await storeImage(String(b.image));
-    return sendJson(res, 200, await qOne('SELECT * FROM products WHERE id = ?', [id]));
+    return sendJson(res, 200, adminProduct(await qOne('SELECT * FROM products WHERE id = ?', [id]), false));
   }
 
   // ---- Registrasi & login warga --------------------------------------------
@@ -1106,7 +1250,18 @@ async function handleApi(req, res, pathname, query) {
       // tabel images (sudah terdaftar saat barang dibuat/diubah + backfill).
       // Gambar tetap tampil walau barang diubah/dihapus, dan riwayat pesanan
       // tidak lagi menduplikasi bytes foto per item.
-      items.push({ productId, name: product.name, qty, price: unitPrice, imageHash: imgHash(product.image) });
+      // FITUR: Kasir + Keuntungan 2026-12-20 — snapshot ikut menyimpan
+      // harga modal (costPrice) saat pesanan dibuat, supaya keuntungan
+      // pesanan online bisa dihitung dari snapshot (bukan harga modal
+      // terkini). Field ini HANYA untuk server: semua respons pesanan
+      // membuangnya (orderWithHash/stripOrderCost) agar tidak bocor ke
+      // warga. Pesanan lama tanpa costPrice = keuntungan baris itu belum
+      // terhitung.
+      items.push({
+        productId, name: product.name, qty, price: unitPrice,
+        costPrice: (product.cost_price === undefined ? null : product.cost_price),
+        imageHash: imgHash(product.image),
+      });
       subtotal += unitPrice * qty;
     }
 
@@ -1142,7 +1297,8 @@ async function handleApi(req, res, pathname, query) {
       }
     });
     const order = await qOne('SELECT * FROM orders WHERE id = ?', [orderId]);
-    return sendJson(res, 201, { ok: true, order });
+    // FITUR: Kasir + Keuntungan — costPrice snapshot tidak dikirim ke warga.
+    return sendJson(res, 201, { ok: true, order: stripOrderCost(order) });
   }
 
   // FITUR: Daftar pesanan (admin) — filter tanggal dibuat dan/atau slot
@@ -1235,7 +1391,7 @@ async function handleApi(req, res, pathname, query) {
       }
     });
     const updated = await qOne('SELECT * FROM orders WHERE id = ?', [id]);
-    return sendJson(res, 200, { ok: true, order: updated });
+    return sendJson(res, 200, { ok: true, order: stripOrderCost(updated) });
   }
 
   // FITUR: Admin ubah status pesanan baru → diproses → selesai
@@ -1252,7 +1408,7 @@ async function handleApi(req, res, pathname, query) {
         `Status pesanan tidak bisa diubah dari "${order.status}" ke "${next || '(kosong)'}"`);
     }
     await run('UPDATE orders SET status=? WHERE id=?', [next, id]);
-    return sendJson(res, 200, await qOne('SELECT * FROM orders WHERE id = ?', [id]));
+    return sendJson(res, 200, stripOrderCost(await qOne('SELECT * FROM orders WHERE id = ?', [id])));
   }
 
   // FITUR: Struk pesanan — halaman HTML gaya kertas thermal + tombol Cetak
@@ -1310,6 +1466,433 @@ async function handleApi(req, res, pathname, query) {
 </body></html>`;
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     return res.end(html);
+  }
+
+  // ---- Kasir + Keuntungan ---------------------------------------------------
+  // FITUR: Kasir + Keuntungan 2026-12-20 — penjualan langsung di toko oleh
+  // Admin, terintegrasi katalog + stok yang sama dengan pesanan online.
+  // Semua endpoint di bagian ini wajib sesi Admin (lihat adminProtected).
+  // Harga SELALU diambil dari database server (klien hanya mengirim
+  // productId + qty): tunai/QRIS memakai harga biasa, saldo warga memakai
+  // harga spesial saldo bila ada. Snapshot per baris (nama, harga
+  // dikenakan, harga modal, hash foto) disimpan di sale_items supaya
+  // riwayat + keuntungan tidak berubah walau barang diubah admin.
+  function saleOut(sale, items, wargaName) {
+    return {
+      id: sale.id,
+      paymentMethod: sale.payment_method,
+      wargaId: sale.warga_id,
+      wargaName: wargaName || null,
+      total: sale.total,
+      paidAmount: sale.paid_amount,
+      changeAmount: sale.change_amount,
+      status: sale.status,
+      createdAt: sale.created_at,
+      items: (items || []).map(function (it) {
+        return {
+          productId: it.product_id, name: it.name, price: it.price,
+          costPrice: it.cost_price, qty: it.qty, imageHash: it.image_hash,
+        };
+      }),
+    };
+  }
+  // Batas UTC untuk satu hari kalender WIB: [hari-1 17:00Z, hari 17:00Z).
+  function wibDayBounds(dateStr) {
+    return [addDaysWib(dateStr, -1) + 'T17:00:00.000Z', dateStr + 'T17:00:00.000Z'];
+  }
+
+  if (pathname === '/api/sales' && req.method === 'POST') {
+    const b = await readBody(req);
+    const paymentMethod = String(b.paymentMethod || '');
+    const itemsReq = Array.isArray(b.items) ? b.items : [];
+    if (!['tunai', 'qris', 'saldo'].includes(paymentMethod)) {
+      return sendJson(res, 400, { ok: false, error: 'Cara bayar tidak valid (tunai/qris/saldo)' });
+    }
+    if (!itemsReq.length) return sendJson(res, 400, { ok: false, error: 'Keranjang kasir masih kosong' });
+    // Gabungkan baris barang yang sama supaya cek stok memakai jumlah total.
+    const qtyByProduct = new Map();
+    for (const it of itemsReq) {
+      const productId = toInt(it.productId);
+      const qty = toInt(it.qty);
+      if (!productId || !qty || qty <= 0) {
+        return sendJson(res, 400, { ok: false, error: 'Jumlah barang tidak valid' });
+      }
+      qtyByProduct.set(productId, (qtyByProduct.get(productId) || 0) + qty);
+    }
+    const lines = [];
+    let total = 0;
+    for (const [productId, qty] of qtyByProduct) {
+      const product = await qOne('SELECT * FROM products WHERE id = ?', [productId]);
+      if (!product) {
+        return sendJson(res, 400, { ok: false, error: 'Ada barang yang tidak ditemukan' });
+      }
+      // Barang tersembunyi (visible=0) TETAP boleh dijual di kasir: itu
+      // keputusan Admin di toko fisik, beda dengan pesanan online warga
+      // yang menolak barang tersembunyi.
+      if (product.stock < qty) {
+        return sendJson(res, 400, { ok: false, error: `Stok "${product.name}" tidak cukup (tersisa ${product.stock})` });
+      }
+      const unitPrice = (paymentMethod === 'saldo' && product.specialPrice !== null && product.specialPrice !== undefined)
+        ? product.specialPrice : product.price;
+      lines.push({
+        productId, name: product.name, price: unitPrice,
+        costPrice: (product.cost_price === undefined ? null : product.cost_price),
+        qty, imageHash: imgHash(product.image),
+      });
+      total += unitPrice * qty;
+    }
+    let warga = null;
+    let paidAmount = null;
+    let changeAmount = null;
+    if (paymentMethod === 'tunai') {
+      paidAmount = toInt(b.paidAmount);
+      if (paidAmount === null || paidAmount < total) {
+        return sendJson(res, 400, { ok: false, error: 'Uang dibayar kurang dari total belanja' });
+      }
+      changeAmount = paidAmount - total;
+    }
+    if (paymentMethod === 'saldo') {
+      const wargaId = toInt(b.wargaId);
+      if (!wargaId) return sendJson(res, 400, { ok: false, error: 'Pilih warga yang membayar pakai saldo' });
+      warga = await qOne('SELECT * FROM warga WHERE id = ?', [wargaId]);
+      if (!warga) return sendJson(res, 404, { ok: false, error: 'Warga tidak ditemukan' });
+      if (warga.status !== 'approved') {
+        return sendJson(res, 403, { ok: false, error: 'Akun warga belum disetujui admin' });
+      }
+      if (warga.balance < total) {
+        return sendJson(res, 400, { ok: false, error: 'Saldo warga tidak cukup untuk penjualan ini' });
+      }
+    }
+    // Simpan penjualan + barisnya + kurangi stok (+ potong saldo) atomik.
+    let saleId;
+    await withTransaction(async (tx) => {
+      const info = await run(
+        'INSERT INTO sales (payment_method, warga_id, total, paid_amount, change_amount, status, created_at) ' +
+        "VALUES (?, ?, ?, ?, ?, 'selesai', ?)",
+        [paymentMethod, warga ? warga.id : null, total, paidAmount, changeAmount, nowIso()],
+        tx
+      );
+      saleId = numId(info.lastInsertRowid);
+      for (const ln of lines) {
+        await run(
+          'INSERT INTO sale_items (sale_id, product_id, name, price, cost_price, qty, image_hash) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [saleId, ln.productId, ln.name, ln.price, ln.costPrice, ln.qty, ln.imageHash],
+          tx
+        );
+        await run('UPDATE products SET stock = stock - ? WHERE id = ?', [ln.qty, ln.productId], tx);
+      }
+      if (paymentMethod === 'saldo') {
+        await run('UPDATE warga SET balance = balance - ? WHERE id = ?', [total, warga.id], tx);
+      }
+    });
+    const sale = await qOne('SELECT * FROM sales WHERE id = ?', [saleId]);
+    const saleItems = await q('SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id ASC', [saleId]);
+    let wargaBalance = null;
+    if (warga) {
+      const w2 = await qOne('SELECT balance FROM warga WHERE id = ?', [warga.id]);
+      wargaBalance = w2 ? w2.balance : null;
+    }
+    return sendJson(res, 201, { ok: true, sale: saleOut(sale, saleItems, warga ? warga.name : null), wargaBalance });
+  }
+
+  // FITUR: Riwayat penjualan kasir per tanggal (hari kalender WIB).
+  // Penjualan batal tetap ditampilkan (ditandai) tapi tidak masuk total.
+  if (pathname === '/api/sales' && req.method === 'GET') {
+    const date = query.date || todayWib();
+    if (!isValidDateStr(date)) return sendError(res, 400, 'Tanggal tidak valid (YYYY-MM-DD)');
+    const bounds = wibDayBounds(date);
+    const sales = await q(
+      'SELECT s.*, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id ' +
+      'WHERE s.created_at >= ? AND s.created_at < ? ORDER BY s.created_at DESC, s.id DESC',
+      bounds
+    );
+    let itemsBySale = {};
+    if (sales.length) {
+      const marks = sales.map(function () { return '?'; }).join(',');
+      const itemRows = await q(
+        'SELECT * FROM sale_items WHERE sale_id IN (' + marks + ') ORDER BY id ASC',
+        sales.map(function (s) { return s.id; })
+      );
+      for (const it of itemRows) {
+        if (!itemsBySale[it.sale_id]) itemsBySale[it.sale_id] = [];
+        itemsBySale[it.sale_id].push(it);
+      }
+    }
+    const totals = { count: 0, omzet: 0, cancelledCount: 0, byMethod: { tunai: 0, qris: 0, saldo: 0 } };
+    for (const s of sales) {
+      if (s.status === 'batal') { totals.cancelledCount += 1; continue; }
+      totals.count += 1;
+      totals.omzet += s.total;
+      if (totals.byMethod[s.payment_method] !== undefined) totals.byMethod[s.payment_method] += s.total;
+    }
+    return sendJson(res, 200, {
+      date,
+      sales: sales.map(function (s) { return saleOut(s, itemsBySale[s.id] || [], s.warga_name); }),
+      totals,
+    });
+  }
+
+  // FITUR: Batalkan penjualan kasir — stok kembali, saldo warga kembali
+  // bila bayar saldo, status jadi 'batal'. Pembatalan kedua ditolak.
+  const saleCancelMatch = pathname.match(/^\/api\/sales\/(\d+)\/cancel$/);
+  if (saleCancelMatch && req.method === 'POST') {
+    const id = Number(saleCancelMatch[1]);
+    const sale = await qOne('SELECT * FROM sales WHERE id = ?', [id]);
+    if (!sale) return sendJson(res, 404, { ok: false, error: 'Penjualan tidak ditemukan' });
+    if (sale.status === 'batal') {
+      return sendJson(res, 400, { ok: false, error: 'Penjualan sudah dibatalkan sebelumnya' });
+    }
+    const items = await q('SELECT * FROM sale_items WHERE sale_id = ?', [id]);
+    await withTransaction(async (tx) => {
+      await run("UPDATE sales SET status='batal' WHERE id=?", [id], tx);
+      for (const it of items) {
+        await run('UPDATE products SET stock = stock + ? WHERE id = ?', [it.qty, it.product_id], tx);
+      }
+      if (sale.payment_method === 'saldo' && sale.warga_id) {
+        await run('UPDATE warga SET balance = balance + ? WHERE id = ?', [sale.total, sale.warga_id], tx);
+      }
+    });
+    const updated = await qOne(
+      'SELECT s.*, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
+      [id]
+    );
+    return sendJson(res, 200, { ok: true, sale: saleOut(updated, items, updated.warga_name) });
+  }
+
+  // FITUR: Struk penjualan kasir — halaman HTML gaya kertas thermal +
+  // tombol Cetak (pola sama dengan struk pesanan).
+  const saleStrukMatch = pathname.match(/^\/api\/sales\/(\d+)\/struk$/);
+  if (saleStrukMatch && req.method === 'GET') {
+    const sale = await qOne(
+      'SELECT s.*, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
+      [Number(saleStrukMatch[1])]
+    );
+    if (!sale) return sendError(res, 404, 'Penjualan tidak ditemukan');
+    const items = await q('SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id ASC', [sale.id]);
+    const rupiah = (n) => 'Rp' + Number(n).toLocaleString('id-ID');
+    const tanggal = new Date(sale.created_at).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+    const methodLabel = sale.payment_method === 'saldo' ? 'Saldo tokoku'
+      : (sale.payment_method === 'qris' ? 'QRIS' : 'Tunai');
+    const rowsHtml = items.map((it) => `
+      <tr>
+        <td>${escHtml(it.name)}<br><span class="kecil">${it.qty} x ${rupiah(it.price)}</span></td>
+        <td class="kanan">${rupiah(it.qty * it.price)}</td>
+      </tr>`).join('');
+    const html = `<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<title>Struk Kasir #${sale.id} — tokoku</title>
+<style>
+  body{font-family:monospace,monospace;font-size:14px;color:#000;margin:0;padding:16px}
+  .struk{max-width:320px;margin:0 auto}
+  h1{text-align:center;font-size:20px;margin:0}
+  .tengah{text-align:center}.kanan{text-align:right}
+  table{width:100%;border-collapse:collapse}
+  td{padding:2px 0;vertical-align:top}
+  hr{border:none;border-top:1px dashed #000;margin:8px 0}
+  .kecil{font-size:12px;color:#333}
+  button{display:block;margin:16px auto;padding:10px 24px;font-size:16px;cursor:pointer}
+  @media print{button{display:none}body{padding:0}}
+</style></head><body>
+<div class="struk">
+  <h1>tokoku</h1>
+  <p class="tengah">Toko Klontong — Perum GKR</p>
+  <hr>
+  <p>No. Penjualan: #${sale.id}<br>
+  Tanggal: ${escHtml(tanggal)}<br>
+  ${sale.warga_name ? 'Pembeli: ' + escHtml(sale.warga_name) + '<br>' : ''}
+  Cara bayar: ${methodLabel}${sale.status === 'batal' ? '<br><strong>*** DIBATALKAN ***</strong>' : ''}</p>
+  <hr>
+  <table>${rowsHtml}</table>
+  <hr>
+  <table>
+    <tr><td><strong>Total</strong></td><td class="kanan"><strong>${rupiah(sale.total)}</strong></td></tr>
+    ${sale.payment_method === 'tunai' ? `<tr><td>Uang dibayar</td><td class="kanan">${rupiah(sale.paid_amount)}</td></tr>
+    <tr><td>Kembalian</td><td class="kanan">${rupiah(sale.change_amount)}</td></tr>` : ''}
+  </table>
+  <hr>
+  <p class="tengah kecil">Terima kasih sudah belanja di tokoku</p>
+  <button onclick="window.print()">Cetak</button>
+</div>
+</body></html>`;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end(html);
+  }
+
+  // FITUR: Keuntungan — per hari (kasir vs pesanan online) + per barang.
+  // Keuntungan baris = (harga dikenakan - harga modal snapshot) x qty.
+  // Baris tanpa harga modal (cost null, termasuk pesanan lama sebelum
+  // fitur ini) TIDAK dihitung nol diam-diam: omzetnya dilaporkan terpisah
+  // sebagai unknownOmzet + daftar barangnya, supaya Admin tahu apa yang
+  // belum terhitung. Ongkir pesanan online TIDAK masuk keuntungan.
+  // Penjualan kasir batal dan pesanan dibatalkan tidak dihitung; pesanan
+  // online dihitung sejak dibuat (stok + saldo sudah terpotong saat itu),
+  // status baru/diproses/selesai semua ikut.
+  // Hari = hari kalender WIB. Respons:
+  //   { date, today,
+  //     day: { date, kasir:{omzet,profit,unknownOmzet,unknownLines},
+  //            online:{...}, total:{...}, unknownItems:[{name,qty,omzet}] },
+  //     daily: [{date,kasirOmzet,kasirProfit,onlineOmzet,onlineProfit,
+  //              totalProfit,unknownLines}]  // 30 hari terakhir s.d. hari ini
+  //     items: { today:[...], d7:[...], d30:[...] },
+  //       // per barang: {productId,name,qty,omzet,profit,unknownQty}
+  //       // profit null bila semua barisnya tanpa harga modal
+  //     missingCostProducts: [{id,name}] }  // katalog yang modalnya kosong
+  if (pathname === '/api/profit' && req.method === 'GET') {
+    const today = todayWib();
+    const selDate = query.date || today;
+    if (!isValidDateStr(selDate)) return sendError(res, 400, 'Tanggal tidak valid (YYYY-MM-DD)');
+    const from30 = addDaysWib(today, -29);
+    const minDate = selDate < from30 ? selDate : from30;
+    const maxDate = selDate > today ? selDate : today;
+    const rangeStart = addDaysWib(minDate, -1) + 'T17:00:00.000Z';
+    const rangeEnd = maxDate + 'T17:00:00.000Z';
+
+    // Kumpulkan baris penjualan dari dua sumber dengan bentuk seragam:
+    // { date (WIB), source 'kasir'|'online', productId, name, price, cost, qty }
+    const lines = [];
+    const saleItemRows = await q(
+      'SELECT si.product_id, si.name, si.price, si.cost_price, si.qty, s.created_at ' +
+      'FROM sale_items si JOIN sales s ON s.id = si.sale_id ' +
+      "WHERE s.status = 'selesai' AND s.created_at >= ? AND s.created_at < ?",
+      [rangeStart, rangeEnd]
+    );
+    for (const r of saleItemRows) {
+      lines.push({
+        date: wibDateOf(r.created_at), source: 'kasir', productId: r.product_id,
+        name: r.name, price: r.price, cost: r.cost_price, qty: r.qty,
+      });
+    }
+    const orderRows = await q(
+      "SELECT items, createdAt FROM orders WHERE status != 'dibatalkan' " +
+      'AND createdAt >= ? AND createdAt < ?',
+      [rangeStart, rangeEnd]
+    );
+    for (const o of orderRows) {
+      const d = wibDateOf(o.createdAt);
+      for (const it of parseOrderItems(o.items)) {
+        lines.push({
+          date: d, source: 'online', productId: it.productId,
+          name: it.name, price: it.price,
+          cost: (it.costPrice === undefined ? null : it.costPrice), qty: it.qty,
+        });
+      }
+    }
+
+    function emptyAgg() { return { omzet: 0, profit: 0, unknownOmzet: 0, unknownLines: 0 }; }
+    function addLine(agg, ln) {
+      const omzet = (Number(ln.price) || 0) * (Number(ln.qty) || 0);
+      agg.omzet += omzet;
+      if (ln.cost === null || ln.cost === undefined) {
+        agg.unknownOmzet += omzet;
+        agg.unknownLines += 1;
+      } else {
+        agg.profit += ((Number(ln.price) || 0) - Number(ln.cost)) * (Number(ln.qty) || 0);
+      }
+    }
+
+    // Detail hari terpilih + daftar barang belum terhitung hari itu.
+    const dayKasir = emptyAgg();
+    const dayOnline = emptyAgg();
+    const unknownByName = new Map();
+    for (const ln of lines) {
+      if (ln.date !== selDate) continue;
+      addLine(ln.source === 'kasir' ? dayKasir : dayOnline, ln);
+      if (ln.cost === null || ln.cost === undefined) {
+        const key = String(ln.productId) + '|' + ln.name;
+        const cur = unknownByName.get(key) || { name: ln.name, qty: 0, omzet: 0 };
+        cur.qty += Number(ln.qty) || 0;
+        cur.omzet += (Number(ln.price) || 0) * (Number(ln.qty) || 0);
+        unknownByName.set(key, cur);
+      }
+    }
+    const dayTotal = {
+      omzet: dayKasir.omzet + dayOnline.omzet,
+      profit: dayKasir.profit + dayOnline.profit,
+      unknownOmzet: dayKasir.unknownOmzet + dayOnline.unknownOmzet,
+      unknownLines: dayKasir.unknownLines + dayOnline.unknownLines,
+    };
+
+    // Deret 30 hari terakhir (termasuk hari ini), urut lama -> baru.
+    const daily = [];
+    const dailyByDate = new Map();
+    for (let i = 29; i >= 0; i--) {
+      const d = addDaysWib(today, -i);
+      const entry = {
+        date: d, kasirOmzet: 0, kasirProfit: 0,
+        onlineOmzet: 0, onlineProfit: 0, totalProfit: 0, unknownLines: 0,
+      };
+      daily.push(entry);
+      dailyByDate.set(d, entry);
+    }
+    for (const ln of lines) {
+      const entry = dailyByDate.get(ln.date);
+      if (!entry) continue;
+      const agg = emptyAgg();
+      addLine(agg, ln);
+      if (ln.source === 'kasir') { entry.kasirOmzet += agg.omzet; entry.kasirProfit += agg.profit; }
+      else { entry.onlineOmzet += agg.omzet; entry.onlineProfit += agg.profit; }
+      entry.totalProfit += agg.profit;
+      entry.unknownLines += agg.unknownLines;
+    }
+
+    // Keuntungan per barang untuk periode hari ini / 7 hari / 30 hari
+    // (kasir + online digabung), urut keuntungan terbesar; barang yang
+    // semua barisnya tanpa modal (profit null) di urutan bawah.
+    function itemsForPeriod(fromDate) {
+      const byProduct = new Map();
+      for (const ln of lines) {
+        if (ln.date < fromDate || ln.date > today) continue;
+        const key = String(ln.productId);
+        let cur = byProduct.get(key);
+        if (!cur) {
+          cur = { productId: ln.productId, name: ln.name, qty: 0, omzet: 0, profit: 0, unknownQty: 0, knownQty: 0 };
+          byProduct.set(key, cur);
+        }
+        cur.name = ln.name;
+        cur.qty += Number(ln.qty) || 0;
+        cur.omzet += (Number(ln.price) || 0) * (Number(ln.qty) || 0);
+        if (ln.cost === null || ln.cost === undefined) {
+          cur.unknownQty += Number(ln.qty) || 0;
+        } else {
+          cur.knownQty += Number(ln.qty) || 0;
+          cur.profit += ((Number(ln.price) || 0) - Number(ln.cost)) * (Number(ln.qty) || 0);
+        }
+      }
+      const arr = Array.from(byProduct.values()).map(function (c) {
+        return {
+          productId: c.productId, name: c.name, qty: c.qty, omzet: c.omzet,
+          profit: c.knownQty > 0 ? c.profit : null, unknownQty: c.unknownQty,
+        };
+      });
+      arr.sort(function (a, b) {
+        if (a.profit === null && b.profit === null) return b.omzet - a.omzet;
+        if (a.profit === null) return 1;
+        if (b.profit === null) return -1;
+        return b.profit - a.profit;
+      });
+      return arr;
+    }
+
+    const missingCostProducts = await q(
+      'SELECT id, name FROM products WHERE cost_price IS NULL ORDER BY name COLLATE NOCASE ASC'
+    );
+
+    return sendJson(res, 200, {
+      date: selDate,
+      today,
+      day: {
+        date: selDate, kasir: dayKasir, online: dayOnline, total: dayTotal,
+        unknownItems: Array.from(unknownByName.values()),
+      },
+      daily,
+      items: {
+        today: itemsForPeriod(today),
+        d7: itemsForPeriod(addDaysWib(today, -6)),
+        d30: itemsForPeriod(from30),
+      },
+      missingCostProducts,
+    });
   }
 
   // ---- Chat toko ------------------------------------------------------------
