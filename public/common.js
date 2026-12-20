@@ -362,7 +362,8 @@ function mergeChatImages(msgs) {
 // kunci hanya berisi field data + hash gambar.
 function productsKey() {
   return JSON.stringify(products.map(function (p) {
-    return [p.id, p.name, p.price, p.specialPrice, p.stock, p.category, p.visible, p.imageHash || null];
+    return [p.id, p.name, p.price, p.specialPrice, p.stock, p.category, p.visible, p.imageHash || null,
+      (p.costPrice === undefined ? null : p.costPrice)];
   }));
 }
 function wargaKey(list) {
@@ -392,12 +393,17 @@ function topupsKey(list) {
 // gambar) untuk data, endpoint penuh hanya bila ada gambar yang belum
 // di-cache. Gagal jaringan mengembalikan data lama (produk) atau daftar
 // kosong — tidak pernah mengosongkan tampilan yang sudah ada.
+// FITUR: Kasir + Keuntungan 2026-12-20 — jalur daftar produk yang dimuat
+// loadProducts(). Warga memakai katalog publik '/products/lite' (tanpa
+// harga modal); admin.js menggantinya ke '/admin/products/lite' (wajib
+// sesi, menyertakan costPrice) sebelum render pertama.
+var productsPath = '/products/lite';
 async function loadProducts(forceFull) {
   // FITUR: Skala 2026-11-14 — SELALU lite (hash saja); gambar diambil
   // browser lewat /api/img/:hash (cache HP), jadi endpoint penuh TIDAK
   // PERNAH lagi diunduh. forceFull dipertahankan demi pemanggil lama.
   try {
-    var lite = await api('/products/lite');
+    var lite = await api(productsPath);
     if (!Array.isArray(lite)) lite = [];
     mergeProductImages(lite); // isi data URL dari cache bila ada (opsional)
     products = lite;
@@ -451,6 +457,10 @@ async function loadThreads() {
 }
 function visibleProducts() { return products.filter(function (p) { return p.visible !== 0 && p.visible !== false; }); }
 function findProduct(id) { return products.find(function (p) { return String(p.id) === String(id); }); }
+// FITUR: Kasir + Keuntungan 2026-12-20 — tanggal hari ini menurut WIB
+// (UTC+7, zona toko), untuk bawaan riwayat kasir + laporan keuntungan.
+// Server mengelompokkan hari dengan cara yang sama.
+function todayWibStr() { return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10); }
 function effPrice(p, payment) { // FITUR: harga spesial bila bayar pakai saldo
   if (payment === 'saldo' && p.specialPrice != null && Number(p.specialPrice) > 0) return Number(p.specialPrice);
   return Number(p.price) || 0;

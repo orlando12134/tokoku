@@ -1,12 +1,20 @@
 /* tokoku — aplikasi ADMIN (vanilla JS, tanpa framework / CDN).
    Hanya fitur admin: verifikasi warga, kelola barang + foto, persetujuan
    top-up, pesanan + cetak struk + pencarian, pengaturan ongkir / gratis
-   ongkir saldo, buka/tutup toko, chat, riwayat warga. Tidak ada tampilan
-   warga di sini. Semua pemanggilan fetch mengikuti kontrak API di /api.
+   ongkir saldo, buka/tutup toko, chat, riwayat warga, kasir toko +
+   laporan keuntungan. Tidak ada tampilan warga di sini. Semua pemanggilan
+   fetch mengikuti kontrak API di /api.
    Komentar "// FITUR: ..." menandai blok fitur agar mudah di-porting. */
 'use strict';
 
-var ADMIN_TABS = [['beranda', 'Beranda'], ['barang', 'Barang'], ['pesanan', 'Pesanan'], ['warga', 'Warga'], ['topup', 'Top-up'], ['chat', 'Chat']];
+// FITUR: Kasir + Keuntungan 2026-12-20 — tab Kasir + Keuntungan. Label nav
+// "Untung" (judul halamannya "Keuntungan") supaya 8 tab tetap muat di
+// navigasi bawah HP ~390px tanpa terpotong.
+var ADMIN_TABS = [['beranda', 'Beranda'], ['kasir', 'Kasir'], ['barang', 'Barang'], ['pesanan', 'Pesanan'], ['warga', 'Warga'], ['topup', 'Top-up'], ['keuntungan', 'Untung'], ['chat', 'Chat']];
+
+// FITUR: Kasir + Keuntungan — Admin memuat produk dari endpoint Admin
+// (menyertakan harga modal); katalog warga tetap tanpa harga modal.
+productsPath = '/admin/products/lite';
 
 // ---------- State ----------
 var adminTab = 'beranda';
@@ -15,6 +23,22 @@ var pendingProductImage = null;
 var productEditId = null;
 var adminChatWargaId = null;
 var adminOrderFilter = { date: '', slot: '' };
+// FITUR: Kasir + Keuntungan 2026-12-20 — state kasir (keranjang di JS
+// supaya polling tidak menghapus isian) + state laporan keuntungan.
+var kasirCart = {};          // productId -> qty
+var kasirSearch = '';
+var kasirPay = 'tunai';      // 'tunai' | 'qris' | 'saldo'
+var kasirWargaId = null;     // warga terpilih bila bayar saldo
+var kasirWargaList = [];     // warga terverifikasi + saldo (untuk pilihan)
+var kasirPaid = '';          // uang dibayar (tunai), teks input
+var kasirDate = '';          // tanggal riwayat kasir (diisi saat tab dibuka)
+var kasirSales = null;       // { date, sales, totals } dari server
+var kasirLastSale = null;    // penjualan terakhir selesai (tombol struk)
+var kasirBusy = false;       // cegah klik ganda saat menyimpan penjualan
+var profitDate = '';         // tanggal laporan keuntungan terpilih
+var profitData = null;       // respons /api/profit terakhir
+var profitPeriod = 'today';  // 'today' | 'd7' | 'd30' (per barang)
+var profitDailyDays = 7;     // 7 | 30 (daftar per hari)
 var lastAdminChatKey = '';
 // FITUR: Bukti pembayaran top-up — peta id top-up -> data URL bukti,
 // diisi saat daftar top-up / riwayat dimuat; dipakai showTopupProof().
@@ -202,16 +226,22 @@ async function render() {
   // berurutan sehingga satu klik menu menunggu 4-6 detik. Produk memakai
   // pola lite-dulu (loadProducts).
   await Promise.all([loadSettings(), loadProducts(), refreshUnread()]);
+  // FITUR: Kasir + Keuntungan — produk Admin kini dari endpoint wajib sesi;
+  // bila sesi ditolak di tengah render, onUnauthorized sudah menampilkan
+  // layar login — jangan timpa dengan isi tab.
+  if (!adminAuthed) return;
   var ss = $('storeStatus');
   if (ss) { ss.textContent = isStoreOpen() ? 'Toko Buka' : 'Toko Tutup'; ss.classList.toggle('closed', !isStoreOpen()); }
   await refreshUnread();
   renderNav();
   var view = $('view');
   if (adminTab === 'beranda') await renderAdminHome(view);
+  else if (adminTab === 'kasir') await renderAdminKasir(view);
   else if (adminTab === 'barang') renderAdminProducts(view);
   else if (adminTab === 'pesanan') await renderAdminOrders(view);
   else if (adminTab === 'warga') await renderAdminWarga(view);
   else if (adminTab === 'topup') await renderAdminTopup(view);
+  else if (adminTab === 'keuntungan') await renderAdminProfit(view);
   else if (adminTab === 'chat') await renderAdminChat(view);
   // FITUR: Layar loading awal — sembunyikan splash hijau setelah render pertama.
   hideSplash();
@@ -398,6 +428,9 @@ function renderAdminProducts(view) {
     '<label>Nama barang</label><input id="prodName" required>' +
     '<label>Harga (Rp)</label><input id="prodPrice" type="number" min="0" required>' +
     '<label>Harga spesial bayar pakai saldo (Rp, opsional)</label><input id="prodSpecial" type="number" min="0" placeholder="Kosongkan bila sama dengan harga normal">' +
+    // FITUR: Kasir + Keuntungan — harga modal untuk hitungan keuntungan;
+    // boleh kosong (keuntungan barang itu dilaporkan belum terhitung).
+    '<label>Harga modal (Rp, opsional)</label><input id="prodCost" type="number" min="0" placeholder="Harga beli dari supplier, untuk hitung keuntungan">' +
     '<label>Stok</label><input id="prodStock" type="number" min="0" required>' +
     '<label>Kategori</label><input id="prodCategory" placeholder="cth. Sembako">' +
     '<label>Foto barang</label><input type="file" accept="image/*" onchange="onProductImageChange(this)">' +
@@ -407,13 +440,17 @@ function renderAdminProducts(view) {
     '</form></div>' +
     '<div id="productList">' + products.map(function (p) {
       return '<div class="card"><div class="row-between"><b>' + esc(p.name) + '</b><span class="status-pill">' + (p.visible === 0 || p.visible === false ? 'Disembunyikan' : 'Tampil') + '</span></div>' +
-        '<p>' + fmtRp(p.price) + (p.specialPrice ? ' · Harga saldo: ' + fmtRp(p.specialPrice) : '') + ' · Stok: ' + esc(p.stock) + (p.category ? ' · ' + esc(p.category) : '') + '</p>' +
+        '<p>' + fmtRp(p.price) + (p.specialPrice ? ' · Harga saldo: ' + fmtRp(p.specialPrice) : '') +
+        // FITUR: Kasir + Keuntungan — harga modal tampil di daftar Admin
+        // (atau penanda belum diisi supaya gampang dilengkapi).
+        ' · Modal: ' + (p.costPrice != null ? fmtRp(p.costPrice) : '<b>belum diisi</b>') +
+        ' · Stok: ' + esc(p.stock) + (p.category ? ' · ' + esc(p.category) : '') + '</p>' +
         '<div class="row"><button type="button" class="btn btn-secondary btn-small" onclick="editProduct(' + p.id + ')">Ubah</button>' +
         '<button type="button" class="btn btn-secondary btn-small" onclick="toggleProductVisible(' + p.id + ',' + (p.visible === 0 || p.visible === false ? 1 : 0) + ')">' + (p.visible === 0 || p.visible === false ? 'Tampilkan' : 'Sembunyikan') + '</button></div></div>';
     }).join('') + '</div>';
   if (productEditId) {
     var p = findProduct(productEditId);
-    if (p) { $('prodName').value = p.name || ''; $('prodPrice').value = p.price || 0; $('prodSpecial').value = p.specialPrice || ''; $('prodStock').value = p.stock || 0; $('prodCategory').value = p.category || ''; var pvImg = photoSrc(p.imageHash, p.image); if (pvImg) $('prodPreview').innerHTML = '<img src="' + esc(pvImg) + '" alt="Foto barang">'; }
+    if (p) { $('prodName').value = p.name || ''; $('prodPrice').value = p.price || 0; $('prodSpecial').value = p.specialPrice || ''; $('prodCost').value = (p.costPrice != null ? p.costPrice : ''); $('prodStock').value = p.stock || 0; $('prodCategory').value = p.category || ''; var pvImg = photoSrc(p.imageHash, p.image); if (pvImg) $('prodPreview').innerHTML = '<img src="' + esc(pvImg) + '" alt="Foto barang">'; }
   }
 }
 function onProductImageChange(input) {
@@ -435,6 +472,9 @@ async function submitProduct(e) {
     name: $('prodName').value.trim(),
     price: Number($('prodPrice').value) || 0,
     specialPrice: $('prodSpecial').value ? Number($('prodSpecial').value) : undefined,
+    // FITUR: Kasir + Keuntungan — harga modal: kosong dikirim null supaya
+    // bisa dikosongkan lagi saat mengubah barang.
+    costPrice: $('prodCost').value ? Number($('prodCost').value) : null,
     stock: Number($('prodStock').value) || 0,
     category: $('prodCategory').value.trim() || undefined,
     image: pendingProductImage || undefined
@@ -616,6 +656,393 @@ async function renderAdminChatThread(view, wargaId) {
   // input ketik tidak disentuh.
 }
 async function sendAdminChat() { if (adminChatWargaId) await sendChat('admin', adminChatWargaId); }
+
+// FITUR: Kasir toko 2026-12-20 — penjualan langsung di toko oleh Admin,
+// katalog + stok sama dengan tokoku (stok berkurang otomatis, katalog
+// warga ikut akurat). Keranjang disimpan di state JS (kasirCart); polling
+// TIDAK membangun ulang tab ini supaya penjualan yang sedang disusun
+// tidak hilang. Harga di layar mengikuti cara bayar (saldo = harga
+// spesial); harga akhir selalu dihitung ulang server dari database.
+function kasirUnitPrice(p) {
+  if (kasirPay === 'saldo' && p.specialPrice != null) return Number(p.specialPrice);
+  return Number(p.price) || 0;
+}
+function kasirCartLines() {
+  return Object.keys(kasirCart).map(function (id) {
+    var p = findProduct(id);
+    if (!p) return null;
+    var qty = kasirCart[id];
+    var unit = kasirUnitPrice(p);
+    return { product: p, qty: qty, unit: unit, subtotal: unit * qty };
+  }).filter(Boolean);
+}
+function kasirTotal() {
+  return kasirCartLines().reduce(function (s, ln) { return s + ln.subtotal; }, 0);
+}
+function kasirPayLabel(m) {
+  return m === 'saldo' ? 'Saldo warga' : (m === 'qris' ? 'QRIS' : 'Tunai');
+}
+function kasirGridHtml() {
+  var q = kasirSearch.trim().toLowerCase();
+  var list = products.filter(function (p) {
+    if (!q) return true;
+    return (p.name || '').toLowerCase().indexOf(q) >= 0 ||
+      (p.category || '').toLowerCase().indexOf(q) >= 0;
+  });
+  if (!list.length) return '<p class="muted">Tidak ada barang yang cocok.</p>';
+  return list.map(function (p) {
+    var inCart = kasirCart[p.id] || 0;
+    var stock = Number(p.stock) || 0;
+    var imgSrc = photoSrc(p.imageHash, p.image);
+    var hidden = (p.visible === 0 || p.visible === false);
+    return '<div class="kasir-item">' +
+      (imgSrc ? '<img src="' + esc(imgSrc) + '" alt="' + esc(p.name) + '" loading="lazy" onerror="this.style.display=\'none\'">' : '<span class="kasir-thumb-empty"></span>') +
+      '<div class="kasir-item-info"><b>' + esc(p.name) + '</b>' +
+      (hidden ? ' <span class="status-pill">Disembunyikan</span>' : '') +
+      '<br><span class="product-price">' + fmtRp(kasirUnitPrice(p)) + '</span>' +
+      (kasirPay === 'saldo' && p.specialPrice != null ? ' <span class="muted"><s>' + fmtRp(p.price) + '</s> harga saldo</span>' : '') +
+      '<br><span class="muted">Stok: ' + stock + (inCart ? ' · di keranjang: ' + inCart : '') + '</span></div>' +
+      '<button type="button" class="btn btn-small" ' + (stock <= 0 || inCart >= stock ? 'disabled' : '') +
+      ' onclick="kasirAdd(' + p.id + ')">+ Tambah</button></div>';
+  }).join('');
+}
+function kasirCanSubmit() {
+  var lines = kasirCartLines();
+  if (!lines.length || kasirBusy) return false;
+  var total = kasirTotal();
+  if (kasirPay === 'tunai') {
+    var paid = Number(kasirPaid);
+    return kasirPaid !== '' && isFinite(paid) && paid >= total;
+  }
+  if (kasirPay === 'saldo') {
+    var w = kasirWargaList.find(function (x) { return String(x.id) === String(kasirWargaId); });
+    return !!w && Number(w.balance) >= total;
+  }
+  return true; // qris: Admin menandai lunas setelah pembayaran masuk
+}
+function kasirCartHtml() {
+  var lines = kasirCartLines();
+  var total = kasirTotal();
+  var html = '<h2>Keranjang</h2>';
+  if (!lines.length) {
+    html += '<p class="muted">Keranjang kosong. Ketuk "+ Tambah" pada barang di atas.</p>';
+  } else {
+    html += lines.map(function (ln) {
+      return '<div class="kasir-line"><div class="kasir-item-info"><b>' + esc(ln.product.name) + '</b>' +
+        '<br><span class="muted">' + fmtRp(ln.unit) + ' × ' + ln.qty + '</span></div>' +
+        '<div class="qty-row" style="margin:0;padding:0">' +
+        '<button type="button" onclick="kasirSetQty(' + ln.product.id + ',' + (ln.qty - 1) + ')">−</button>' +
+        '<b>' + ln.qty + '</b>' +
+        '<button type="button" onclick="kasirSetQty(' + ln.product.id + ',' + (ln.qty + 1) + ')">+</button></div>' +
+        '<b class="kasir-line-total">' + fmtRp(ln.subtotal) + '</b></div>';
+    }).join('');
+  }
+  html += '<div class="row-between" style="margin-top:10px"><b>Total</b><b style="font-size:18px">' + fmtRp(total) + '</b></div>';
+  html += '<label>Cara bayar</label><div class="cat-row" style="padding-bottom:4px">' +
+    ['tunai', 'qris', 'saldo'].map(function (m) {
+      return '<button type="button" class="cat-chip' + (kasirPay === m ? ' active' : '') +
+        '" onclick="kasirSetPay(\'' + m + '\')">' + kasirPayLabel(m) + '</button>';
+    }).join('') + '</div>';
+  if (kasirPay === 'tunai') {
+    var paid = Number(kasirPaid);
+    var change = (kasirPaid !== '' && isFinite(paid)) ? paid - total : null;
+    html += '<label>Uang dibayar (Rp)</label>' +
+      '<input id="kasirPaidInput" type="number" min="0" inputmode="numeric" placeholder="cth. 50000" value="' + esc(kasirPaid) + '" oninput="kasirPaidInput(this)">' +
+      '<div class="cat-row" style="padding:8px 2px 2px">' +
+      '<button type="button" class="cat-chip" onclick="kasirQuickPaid(\'pas\')">Uang pas</button>' +
+      [5000, 10000, 20000, 50000, 100000].map(function (n) {
+        return '<button type="button" class="cat-chip" onclick="kasirQuickPaid(' + n + ')">' + fmtRp(n) + '</button>';
+      }).join('') + '</div>' +
+      '<p id="kasirChangeText" style="margin:8px 0 0">' +
+      (change === null ? '<span class="muted">Isi uang dibayar untuk melihat kembalian.</span>'
+        : (change >= 0 ? 'Kembalian: <b>' + fmtRp(change) + '</b>'
+          : '<span class="err">Uang dibayar kurang ' + fmtRp(-change) + '.</span>')) + '</p>';
+  } else if (kasirPay === 'qris') {
+    html += '<img src="qris.jpg" alt="QRIS tokoku" class="qris-img" onerror="this.style.display=\'none\'">' +
+      '<p class="muted" style="text-align:center">Tampilkan QRIS ini ke pembeli. Tekan "Tandai lunas" setelah pembayaran masuk.</p>';
+  } else {
+    var w = kasirWargaList.find(function (x) { return String(x.id) === String(kasirWargaId); });
+    html += '<label>Warga yang membayar</label><select id="kasirWargaSelect" onchange="kasirWargaChange(this)">' +
+      '<option value="">— Pilih warga —</option>' +
+      kasirWargaList.map(function (x) {
+        return '<option value="' + x.id + '"' + (String(x.id) === String(kasirWargaId) ? ' selected' : '') + '>' +
+          esc(x.name) + ' — saldo ' + fmtRp(x.balance) + '</option>';
+      }).join('') + '</select>' +
+      (w ? '<p style="margin:8px 0 0">Saldo ' + esc(w.name) + ': <b>' + fmtRp(w.balance) + '</b>' +
+        (Number(w.balance) < total ? ' <span class="err">— tidak cukup untuk total ini.</span>' : '') +
+        '<br><span class="muted">Harga memakai harga spesial saldo.</span></p>'
+        : '<p class="muted" style="margin:8px 0 0">Harga memakai harga spesial saldo.</p>');
+  }
+  html += '<button type="button" id="kasirSubmitBtn" class="btn btn-block" ' +
+    (kasirCanSubmit() ? '' : 'disabled') + ' onclick="kasirSubmit()">' +
+    (kasirPay === 'qris' ? 'Tandai lunas' : 'Selesaikan penjualan') + '</button>';
+  return html;
+}
+function kasirHistoryHtml() {
+  var data = kasirSales || { sales: [], totals: { count: 0, omzet: 0, cancelledCount: 0, byMethod: { tunai: 0, qris: 0, saldo: 0 } } };
+  var t = data.totals || {};
+  var bm = t.byMethod || {};
+  var html = '<h2>Riwayat penjualan kasir</h2>' +
+    '<label>Tanggal</label><input type="date" value="' + esc(kasirDate) + '" onchange="kasirDateChange(this)">' +
+    '<p style="margin:10px 0 0"><b>' + (t.count || 0) + ' penjualan · Total ' + fmtRp(t.omzet || 0) + '</b>' +
+    '<br><span class="muted">Tunai ' + fmtRp(bm.tunai || 0) + ' · QRIS ' + fmtRp(bm.qris || 0) +
+    ' · Saldo ' + fmtRp(bm.saldo || 0) +
+    (t.cancelledCount ? ' · ' + t.cancelledCount + ' dibatalkan (tidak masuk total)' : '') + '</span></p>';
+  if (!data.sales || !data.sales.length) {
+    return html + '<p class="muted">Belum ada penjualan kasir pada tanggal ini.</p>';
+  }
+  return html + data.sales.map(function (s) {
+    var batal = s.status === 'batal';
+    return '<div class="list-item"><div class="row-between"><b>Penjualan #' + esc(s.id) + '</b>' +
+      (batal ? '<span class="status-pill status-Dibatalkan">Batal</span>' : '<span class="status-pill status-Selesai">Selesai</span>') + '</div>' +
+      '<p class="muted" style="margin:4px 0">' + fmtDate(s.createdAt) + ' · ' + kasirPayLabel(s.paymentMethod) +
+      (s.wargaName ? ' · ' + esc(s.wargaName) : '') + '</p>' +
+      (s.items || []).map(function (it) {
+        return '<div class="row-between"><span>' + esc(it.name) + ' <span class="muted">× ' + it.qty + '</span></span><span>' + fmtRp(it.price * it.qty) + '</span></div>';
+      }).join('') +
+      '<div class="row-between" style="margin-top:4px"><b>Total</b><b>' + fmtRp(s.total) + '</b></div>' +
+      (s.paymentMethod === 'tunai' && !batal
+        ? '<p class="muted" style="margin:2px 0">Dibayar ' + fmtRp(s.paidAmount) + ' · Kembalian ' + fmtRp(s.changeAmount) + '</p>' : '') +
+      '<div class="row" style="margin-top:6px">' +
+      '<button type="button" class="btn btn-secondary btn-small" onclick="printSaleStruk(' + s.id + ')">Cetak struk</button>' +
+      (!batal ? '<button type="button" class="btn btn-danger btn-small" onclick="kasirCancelSale(' + s.id + ')">Batalkan penjualan</button>' : '') +
+      '</div></div>';
+  }).join('');
+}
+async function renderAdminKasir(view) {
+  if (!kasirDate) kasirDate = todayWibStr();
+  // Warga terverifikasi (untuk bayar saldo) + riwayat tanggal terpilih,
+  // paralel. Gagal jaringan: pakai data lama, jangan kosongkan tampilan.
+  var data = await Promise.all([
+    loadWargaList().catch(function () { return kasirWargaList; }),
+    api('/sales?date=' + encodeURIComponent(kasirDate)).catch(function () { return kasirSales; })
+  ]);
+  kasirWargaList = (data[0] || []).filter(function (w) { return isApproved(w); });
+  if (data[1]) kasirSales = data[1];
+  view.innerHTML = '<h1>Kasir</h1>' +
+    (kasirLastSale
+      ? '<div class="notice ok"><b>Penjualan #' + esc(kasirLastSale.id) + ' selesai</b> — ' +
+        kasirPayLabel(kasirLastSale.paymentMethod) + ' · Total ' + fmtRp(kasirLastSale.total) +
+        (kasirLastSale.paymentMethod === 'tunai' ? ' · Kembalian ' + fmtRp(kasirLastSale.changeAmount) : '') +
+        '<div class="row" style="margin-top:8px">' +
+        '<button type="button" class="btn btn-small" onclick="printSaleStruk(' + kasirLastSale.id + ')">Cetak struk</button>' +
+        '<button type="button" class="btn btn-secondary btn-small" onclick="kasirLastSale=null;render()">Penjualan baru</button></div></div>'
+      : '') +
+    '<div class="card"><h2>Pilih barang</h2>' +
+    '<input type="search" placeholder="Cari barang..." value="' + esc(kasirSearch) + '" oninput="kasirSearchInput(this)">' +
+    '<div id="kasirGrid" style="margin-top:10px">' + kasirGridHtml() + '</div></div>' +
+    '<div class="card" id="kasirCartBox">' + kasirCartHtml() + '</div>' +
+    '<div class="card">' + kasirHistoryHtml() + '</div>';
+}
+function kasirRefresh() {
+  var g = $('kasirGrid'); if (g) g.innerHTML = kasirGridHtml();
+  var c = $('kasirCartBox'); if (c) c.innerHTML = kasirCartHtml();
+}
+function kasirSearchInput(el) {
+  kasirSearch = el.value;
+  var g = $('kasirGrid'); if (g) g.innerHTML = kasirGridHtml();
+}
+function kasirAdd(id) {
+  var p = findProduct(id);
+  if (!p) return;
+  var cur = kasirCart[id] || 0;
+  if (cur >= (Number(p.stock) || 0)) { toast('Stok "' + p.name + '" tidak cukup.', false); return; }
+  kasirCart[id] = cur + 1;
+  kasirRefresh();
+}
+function kasirSetQty(id, qty) {
+  var p = findProduct(id);
+  if (qty <= 0) delete kasirCart[id];
+  else {
+    if (p && qty > (Number(p.stock) || 0)) { toast('Stok "' + p.name + '" tidak cukup (tersisa ' + p.stock + ').', false); return; }
+    kasirCart[id] = qty;
+  }
+  kasirRefresh();
+}
+function kasirSetPay(m) { kasirPay = m; kasirRefresh(); }
+function kasirWargaChange(el) {
+  kasirWargaId = el.value ? Number(el.value) : null;
+  kasirRefresh();
+}
+function kasirPaidInput(el) {
+  kasirPaid = el.value;
+  var total = kasirTotal();
+  var paid = Number(kasirPaid);
+  var change = (kasirPaid !== '' && isFinite(paid)) ? paid - total : null;
+  var ct = $('kasirChangeText');
+  if (ct) {
+    ct.innerHTML = change === null
+      ? '<span class="muted">Isi uang dibayar untuk melihat kembalian.</span>'
+      : (change >= 0 ? 'Kembalian: <b>' + fmtRp(change) + '</b>'
+        : '<span class="err">Uang dibayar kurang ' + fmtRp(-change) + '.</span>');
+  }
+  var btn = $('kasirSubmitBtn');
+  if (btn) btn.disabled = !kasirCanSubmit();
+}
+function kasirQuickPaid(amount) {
+  kasirPaid = String(amount === 'pas' ? kasirTotal() : amount);
+  var input = $('kasirPaidInput');
+  if (input) { input.value = kasirPaid; kasirPaidInput(input); }
+}
+async function kasirSubmit() {
+  if (!kasirCanSubmit()) return;
+  var items = Object.keys(kasirCart).map(function (id) {
+    return { productId: Number(id), qty: kasirCart[id] };
+  });
+  var body = { items: items, paymentMethod: kasirPay };
+  if (kasirPay === 'tunai') body.paidAmount = Number(kasirPaid);
+  if (kasirPay === 'saldo') body.wargaId = kasirWargaId;
+  kasirBusy = true;
+  kasirRefresh();
+  try {
+    var r = await api('/sales', { method: 'POST', body: body });
+    kasirLastSale = r.sale;
+    kasirCart = {};
+    kasirPaid = '';
+    kasirDate = todayWibStr();
+    toast('Penjualan selesai. Total ' + fmtRp(r.sale.total) +
+      (r.sale.paymentMethod === 'tunai' ? ', kembalian ' + fmtRp(r.sale.changeAmount) : '') + '.');
+    kasirBusy = false;
+    render(); // muat ulang stok + riwayat + saldo warga
+  } catch (err) {
+    kasirBusy = false;
+    kasirRefresh();
+    toast('Gagal menyimpan penjualan: ' + err.message, false);
+  }
+}
+function kasirCancelSale(id) {
+  openConfirmModal({
+    title: 'Batalkan penjualan #' + id + '?',
+    message: 'Stok barang dikembalikan. Bila dibayar pakai saldo, saldo warga juga dikembalikan.',
+    confirmText: 'Ya, batalkan penjualan',
+    cancelText: 'Tidak jadi',
+    onConfirm: async function () {
+      try {
+        await api('/sales/' + id + '/cancel', { method: 'POST', body: {} });
+        if (kasirLastSale && String(kasirLastSale.id) === String(id)) kasirLastSale = null;
+        toast('Penjualan dibatalkan, stok dikembalikan.');
+        render();
+      } catch (err) { toast('Gagal membatalkan penjualan: ' + err.message, false); }
+    }
+  });
+}
+function kasirDateChange(el) {
+  kasirDate = el.value || todayWibStr();
+  render();
+}
+// FITUR: Struk kasir — fetch + token lalu blob URL (pola struk pesanan).
+async function printSaleStruk(id) {
+  try {
+    var res = await fetch(API + '/sales/' + id + '/struk', { headers: adminToken ? { 'Authorization': 'Bearer ' + adminToken } : {} });
+    if (res.status === 401) { onUnauthorized(); return; }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    var html = await res.text();
+    var url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    window.open(url, '_blank');
+  } catch (e) { toast('Gagal membuka struk: ' + (e.message || e), false); }
+}
+
+// FITUR: Keuntungan 2026-12-20 — keuntungan per hari (kasir vs pesanan
+// online, ongkir tidak dihitung) + per barang. Baris tanpa harga modal
+// dilaporkan jelas sebagai belum terhitung (bukan nol diam-diam).
+function fmtProfit(n) {
+  n = Number(n) || 0;
+  return n < 0 ? '-' + fmtRp(-n) : fmtRp(n);
+}
+function fmtDateShort(dateStr) {
+  var months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  var parts = String(dateStr || '').split('-');
+  if (parts.length !== 3) return String(dateStr || '');
+  return Number(parts[2]) + ' ' + (months[Number(parts[1]) - 1] || parts[1]);
+}
+async function renderAdminProfit(view) {
+  if (!profitDate) profitDate = todayWibStr();
+  try {
+    profitData = await api('/profit?date=' + encodeURIComponent(profitDate));
+  } catch (e) {
+    toast('Gagal memuat keuntungan: ' + e.message, false);
+  }
+  view.innerHTML = profitHtml();
+}
+function profitHtml() {
+  var d = profitData;
+  var html = '<h1>Keuntungan</h1>';
+  if (!d) return html + '<div class="card"><p>Data keuntungan belum bisa dimuat.</p></div>';
+  var day = d.day || { kasir: {}, online: {}, total: {}, unknownItems: [] };
+  function aggRow(label, agg, bold) {
+    var tag = bold ? 'b' : 'span';
+    return '<tr><td><' + tag + '>' + label + '</' + tag + '></td>' +
+      '<td class="kanan">' + fmtRp(agg.omzet || 0) + '</td>' +
+      '<td class="kanan"><b>' + fmtProfit(agg.profit || 0) + '</b></td></tr>';
+  }
+  html += '<div class="card"><h2>Keuntungan per hari</h2>' +
+    '<label>Tanggal</label><input type="date" value="' + esc(profitDate) + '" onchange="profitDateChange(this)">' +
+    '<table class="tbl"><thead><tr><th>Sumber</th><th class="kanan">Omzet</th><th class="kanan">Keuntungan</th></tr></thead><tbody>' +
+    aggRow('Kasir', day.kasir || {}) +
+    aggRow('Pesanan online', day.online || {}) +
+    aggRow('Total', day.total || {}, true) +
+    '</tbody></table>' +
+    '<p class="muted">Ongkir pesanan online tidak dihitung. Penjualan/pesanan yang dibatalkan tidak dihitung.</p>';
+  if (day.total && day.total.unknownLines > 0) {
+    html += '<div class="warn-box">Ada ' + day.total.unknownLines + ' baris penjualan senilai ' +
+      fmtRp(day.total.unknownOmzet) + ' yang keuntungannya <b>belum terhitung</b> karena harga modalnya belum diisi: ' +
+      (day.unknownItems || []).map(function (u) { return esc(u.name) + ' × ' + u.qty; }).join(', ') +
+      '. Isi harga modalnya di menu Barang.</div>';
+  }
+  html += '</div>';
+
+  var daily = (d.daily || []).slice(-profitDailyDays).slice().reverse();
+  html += '<div class="card"><h2>Keuntungan harian</h2>' +
+    '<div class="cat-row" style="padding-bottom:4px">' +
+    [7, 30].map(function (n) {
+      return '<button type="button" class="cat-chip' + (profitDailyDays === n ? ' active' : '') +
+        '" onclick="profitDailyDays=' + n + ';render()">' + n + ' hari</button>';
+    }).join('') + '</div>' +
+    '<table class="tbl"><thead><tr><th>Tanggal</th><th class="kanan">Kasir</th><th class="kanan">Online</th><th class="kanan">Total</th></tr></thead><tbody>' +
+    daily.map(function (e) {
+      return '<tr' + (e.date === profitDate ? ' class="tbl-selected"' : '') +
+        ' onclick="profitDate=\'' + e.date + '\';render()" style="cursor:pointer">' +
+        '<td>' + fmtDateShort(e.date) + (e.date === d.today ? ' (hari ini)' : '') +
+        (e.unknownLines ? ' <span class="muted" title="Ada baris belum terhitung">*</span>' : '') + '</td>' +
+        '<td class="kanan">' + fmtProfit(e.kasirProfit) + '</td>' +
+        '<td class="kanan">' + fmtProfit(e.onlineProfit) + '</td>' +
+        '<td class="kanan"><b>' + fmtProfit(e.totalProfit) + '</b></td></tr>';
+    }).join('') + '</tbody></table>' +
+    '<p class="muted">Ketuk tanggal untuk melihat rinciannya. Tanda * = ada baris yang keuntungannya belum terhitung (harga modal kosong).</p></div>';
+
+  var periodItems = (d.items && d.items[profitPeriod]) || [];
+  html += '<div class="card"><h2>Keuntungan per barang</h2>' +
+    '<div class="cat-row" style="padding-bottom:4px">' +
+    [['today', 'Hari ini'], ['d7', '7 hari'], ['d30', '30 hari']].map(function (p) {
+      return '<button type="button" class="cat-chip' + (profitPeriod === p[0] ? ' active' : '') +
+        '" onclick="profitPeriod=\'' + p[0] + '\';render()">' + p[1] + '</button>';
+    }).join('') + '</div>' +
+    (periodItems.length
+      ? '<table class="tbl"><thead><tr><th>Barang</th><th class="kanan">Terjual</th><th class="kanan">Omzet</th><th class="kanan">Keuntungan</th></tr></thead><tbody>' +
+        periodItems.map(function (it) {
+          return '<tr><td>' + esc(it.name) + '</td>' +
+            '<td class="kanan">' + it.qty + '</td>' +
+            '<td class="kanan">' + fmtRp(it.omzet) + '</td>' +
+            '<td class="kanan">' + (it.profit === null
+              ? '<span class="muted">belum terhitung</span>'
+              : '<b>' + fmtProfit(it.profit) + '</b>' +
+                (it.unknownQty > 0 ? '<br><span class="muted">sebagian belum terhitung</span>' : '')) +
+            '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="muted">Belum ada penjualan pada periode ini.</p>') +
+    '</div>';
+
+  if (d.missingCostProducts && d.missingCostProducts.length) {
+    html += '<div class="warn-box"><b>Harga modal belum diisi</b> untuk ' + d.missingCostProducts.length +
+      ' barang: ' + d.missingCostProducts.map(function (p) { return esc(p.name); }).join(', ') +
+      '. Keuntungan barang-barang ini belum terhitung — isi harga modalnya di menu Barang.</div>';
+  }
+  return html;
+}
+function profitDateChange(el) {
+  profitDate = el.value || todayWibStr();
+  render();
+}
 
 // ---------- Start ----------
 // FITUR: Keamanan Admin — cek sesi dulu (login bila belum ada), baru render.

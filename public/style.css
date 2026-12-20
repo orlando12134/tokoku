@@ -205,3 +205,21 @@ small, .muted { color: var(--muted); }
 .status-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #e5e7eb; font-size: 12px; font-weight: 700; }
 .status-Baru { background: #fef3c7; } .status-Diproses { background: #dbeafe; } .status-Selesai { background: #dcfce7; } .status-Dibatalkan { background: #fee2e2; }
 @media (min-width: 480px) { .modal-overlay { align-items: center; } .modal { border-radius: 16px; } }
+.err { color: var(--red); font-weight: 600; }
+
+/* FITUR: Kasir + Keuntungan 2026-12-20 — daftar barang kasir, baris
+   keranjang, dan tabel laporan keuntungan (HP ~390px). */
+.kasir-item { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.kasir-item:first-child { border-top: 0; }
+.kasir-item img { width: 48px; height: 48px; object-fit: cover; border-radius: 8px; background: #f3f4f6; flex: none; }
+.kasir-thumb-empty { width: 48px; height: 48px; border-radius: 8px; background: #f3f4f6; flex: none; }
+.kasir-item-info { min-width: 0; flex: 1; }
+.kasir-item .btn { flex: none; }
+.kasir-line { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.kasir-line:first-of-type { border-top: 0; }
+.kasir-line-total { white-space: nowrap; }
+.tbl { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 14px; }
+.tbl th, .tbl td { padding: 7px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.tbl th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .02em; }
+.tbl .kanan { text-align: right; white-space: nowrap; }
+.tbl tr.tbl-selected td { background: #dcfce7; }
