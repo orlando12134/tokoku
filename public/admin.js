@@ -63,6 +63,11 @@ var adminHasPassword = false;
 // /api/admin/status; tombol sidik jari hanya tampil bila terdaftar dan
 // browser mendukung WebAuthn. Password + authenticator tetap cadangan.
 var adminPasskeyEnabled = false;
+// FITUR: Aplikasi Kasir terpisah 2026-12-20 — status PIN kasir untuk
+// kartu Keamanan (null = belum dimuat). PIN diatur/diganti/dinonaktifkan
+// dari sini; pegawai masuk aplikasi kasir (/kasir) pakai PIN ini dan
+// hanya bisa menu kasir.
+var kasirPinSet = null;
 function passkeySupported() { return !!window.PublicKeyCredential; }
 function b64urlToBuf(s) {
   var b64 = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
@@ -234,6 +239,46 @@ function openPasskeyRemove() {
         toast('Sidik jari dihapus.');
         render();
       } catch (e) { toast('Gagal menghapus sidik jari: ' + (e.message || e), false); }
+    }
+  });
+}
+// FITUR: Aplikasi Kasir terpisah 2026-12-20 — atur/ganti/nonaktifkan PIN
+// kasir dari kartu Keamanan. Menonaktifkan menghapus PIN + semua sesi
+// kasir + semua sidik jari kasir di server.
+function openKasirPin() {
+  openModal('<h2>' + (kasirPinSet ? 'Ganti PIN kasir' : 'Atur PIN kasir') + '</h2>' +
+    '<p class="muted">PIN ini dipakai pegawai masuk aplikasi kasir (/kasir), hanya untuk menu kasir. Beri tahu PIN ini hanya ke pegawai kasir.</p>' +
+    '<label>PIN kasir baru (4-12 karakter)<input id="kasirPinNew" type="password" autocomplete="new-password" maxlength="12"></label>' +
+    '<label>Ulangi PIN kasir<input id="kasirPinNew2" type="password" autocomplete="new-password" maxlength="12"></label>' +
+    '<p id="kasirPinErr" class="err" hidden></p>' +
+    '<button type="button" class="btn btn-primary" onclick="doSetKasirPin()">Simpan PIN kasir</button>');
+}
+async function doSetKasirPin() {
+  var nw = $('kasirPinNew'); var nw2 = $('kasirPinNew2'); var errEl = $('kasirPinErr');
+  var fail = function (m) { if (errEl) { errEl.textContent = m; errEl.hidden = false; } };
+  if (!nw || nw.value.length < 4 || nw.value.length > 12) return fail('PIN kasir harus 4-12 karakter.');
+  if (nw.value !== (nw2 && nw2.value)) return fail('PIN kasir tidak sama dengan ulangannya.');
+  try {
+    await api('/admin/kasir/pin', { method: 'POST', body: { pin: nw.value } });
+    kasirPinSet = true;
+    closeModal();
+    toast('PIN kasir tersimpan. Pegawai bisa masuk aplikasi kasir pakai PIN ini.');
+    render();
+  } catch (e) { fail(e.message || 'Gagal menyimpan PIN kasir.'); }
+}
+function openKasirPinDisable() {
+  openConfirmModal({
+    title: 'Nonaktifkan login kasir?',
+    message: 'PIN kasir dihapus, semua sesi kasir dicabut, dan sidik jari kasir ikut dihapus. Pegawai tidak bisa masuk aplikasi kasir sampai PIN diatur lagi. Tab Kasir di Admin tetap bisa dipakai.',
+    confirmText: 'Ya, nonaktifkan login kasir',
+    cancelText: 'Tidak jadi',
+    onConfirm: async function () {
+      try {
+        await api('/admin/kasir/pin/disable', { method: 'POST', body: {} });
+        kasirPinSet = false;
+        toast('Login kasir dinonaktifkan.');
+        render();
+      } catch (e) { toast('Gagal menonaktifkan login kasir: ' + (e.message || e), false); }
     }
   });
 }
@@ -497,11 +542,15 @@ async function renderAdminHome(view) {
   var homeData = await Promise.all([
     loadOrderList('/orders', ''),
     api('/topup/pending').catch(function () { return []; }),
-    loadWargaList()
+    loadWargaList(),
+    // FITUR: Aplikasi Kasir terpisah — status PIN kasir untuk kartu
+    // Keamanan (gagal jaringan: pertahankan status terakhir).
+    api('/admin/kasir/pin/status').catch(function () { return null; })
   ]);
   orders = homeData[0] || [];
   topups = homeData[1] || [];
   wargaList = homeData[2] || [];
+  if (homeData[3]) kasirPinSet = !!homeData[3].pinSet;
   if (!Array.isArray(orders)) orders = [];
   if (!Array.isArray(topups)) topups = [];
   if (!Array.isArray(wargaList)) wargaList = [];
@@ -542,6 +591,18 @@ async function renderAdminHome(view) {
           ? '<button type="button" class="btn btn-secondary btn-block" onclick="openPasskeyRemove()">Hapus sidik jari</button>'
           : '')
       : '<p class="muted">Browser ini tidak mendukung sidik jari. Buka Admin dari Chrome di HP untuk mendaftarkan sidik jari.</p>') +
+    // FITUR: Aplikasi Kasir terpisah 2026-12-20 — PIN kasir untuk pegawai:
+    // masuk aplikasi kasir (/kasir) hanya bisa menu kasir, tidak bisa
+    // keuntungan/saldo/pesanan/pengaturan/chat. Sidik jari perangkat
+    // kasir didaftarkan dari aplikasi kasir setelah masuk pakai PIN.
+    '<p>PIN Kasir: <b>' + (kasirPinSet ? 'Aktif' : 'Belum diatur') + '</b></p>' +
+    '<p class="muted">' + (kasirPinSet
+      ? 'Pegawai bisa masuk aplikasi kasir (alamat /kasir) pakai PIN ini, hanya untuk menu kasir. Setelah masuk pertama kali, sidik jari perangkat kasir bisa didaftarkan di sana.'
+      : 'Atur PIN kasir supaya pegawai bisa masuk aplikasi kasir (alamat /kasir) hanya untuk menu kasir, tanpa akses Admin.') + '</p>' +
+    '<button type="button" class="btn btn-secondary btn-block" onclick="openKasirPin()">' + (kasirPinSet ? 'Ganti PIN kasir' : 'Atur PIN kasir') + '</button>' +
+    (kasirPinSet
+      ? '<button type="button" class="btn btn-secondary btn-block" onclick="openKasirPinDisable()">Nonaktifkan login kasir</button>'
+      : '') +
     '<button type="button" class="btn btn-secondary btn-block" onclick="doAdminLogout()">Keluar</button></div>';
 }
 async function saveSettingsPatch(patch) {

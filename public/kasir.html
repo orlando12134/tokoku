@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kasir tokoku</title>
+<!-- FITUR: Aplikasi Kasir terpisah 2026-12-20 — PWA sendiri (manifest +
+     warna tema cokelat #b45309 supaya mudah dibedakan dari Warga/Admin
+     yang hijau), shortcut layar utama sendiri. Ikon logo yang sama.
+     Service worker yang sama (tanpa cache) didaftarkan common.js. -->
+<link rel="manifest" href="manifest-kasir.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#b45309">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- FITUR: Layar loading awal — pola sama dengan Warga/Admin (logo tokoku,
+     tulisan "Memuat…", tiga titik berputar), warna cokelat kasir.
+     Disembunyikan JS setelah render pertama; pengaman 15 detik. -->
+<div id="splash" class="splash kasir-splash">
+  <img src="logo.png" alt="Logo tokoku" class="splash-logo" onerror="this.style.display='none'">
+  <p class="splash-text">Memuat…</p>
+  <div class="splash-orbit" aria-hidden="true"><span></span><span></span><span></span></div>
+</div>
+<script>setTimeout(function(){var s=document.getElementById('splash');if(s)s.hidden=true;},15000);</script>
+<header class="app-header kasir-header">
+  <img src="logo.png" alt="Logo tokoku" class="logo" onerror="this.style.display='none'">
+  <p class="header-tagline">Kasir tokoku</p>
+  <button type="button" id="kasirLogoutBtn" class="btn btn-secondary btn-small" onclick="doKasirLogout()" hidden>Keluar</button>
+</header>
+
+<main id="view" class="view kasir-view"></main>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<!-- Modal umum: konfirmasi batal penjualan & hapus sidik jari. -->
+<div id="modal" class="modal-overlay" hidden onclick="if(event.target===this)closeModal()">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div id="modalBody"></div>
+    <button type="button" class="btn btn-secondary modal-close" onclick="closeModal()">Tutup</button>
+  </div>
+</div>
+
+<script src="common.js"></script>
+<script src="kasir.js"></script>
+</body>
+</html>

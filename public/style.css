@@ -223,3 +223,11 @@ small, .muted { color: var(--muted); }
 .tbl th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .02em; }
 .tbl .kanan { text-align: right; white-space: nowrap; }
 .tbl tr.tbl-selected td { background: #dcfce7; }
+
+/* FITUR: Aplikasi Kasir terpisah 2026-12-20 — warna cokelat (#b45309)
+   untuk header + splash aplikasi kasir supaya mudah dibedakan dari
+   Warga/Admin yang hijau; tanpa navigasi bawah, jadi padding bawah
+   konten cukup seperlunya (+ safe-area gesture bar). */
+.app-header.kasir-header { background: #b45309; }
+.splash.kasir-splash { background: #b45309; }
+.kasir-view { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }

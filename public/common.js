@@ -180,11 +180,19 @@ function setAdminToken(t) {
     else localStorage.removeItem('tokoku_admin_token');
   } catch (e) {}
 }
+// FITUR: Aplikasi Kasir terpisah 2026-12-20 — halaman kasir (/kasir)
+// memakai token sesi kasir sendiri (localStorage tokoku_kasir_token),
+// BUKAN token Admin, walau dibuka di HP yang sama dengan Admin (satu
+// origin, localStorage bersama). kasir.js mengisi apiTokenOverride
+// (string kosong = jangan kirim token apa pun); halaman Warga/Admin
+// tidak mengisinya (null) sehingga perilaku lama tidak berubah.
+var apiTokenOverride = null;
 // FITUR: helper API JSON — semua endpoint persis kontrak /api, tanpa endpoint karangan
 async function api(path, opts) {
   opts = opts || {};
   var headers = { 'Content-Type': 'application/json' };
-  if (adminToken) headers['Authorization'] = 'Bearer ' + adminToken;
+  var token = (apiTokenOverride !== null) ? apiTokenOverride : adminToken;
+  if (token) headers['Authorization'] = 'Bearer ' + token;
   var res = await fetch(API + path, {
     method: opts.method || 'GET',
     headers: headers,
@@ -199,7 +207,8 @@ async function api(path, opts) {
   // path di sini TANPA awalan /api (pemanggil memakai '/admin/login',
   // bukan '/api/admin/login') — salah tulis di sini membuat layar login
   // ter-render ulang dan pesan error login hilang.
-  if (res.status === 401 && path !== '/admin/login' && path !== '/admin/passkey/login/verify' && typeof onUnauthorized === 'function') {
+  if (res.status === 401 && path !== '/admin/login' && path !== '/admin/passkey/login/verify' &&
+      path !== '/kasir/login' && path !== '/kasir/passkey/login/verify' && typeof onUnauthorized === 'function') {
     try { onUnauthorized(); } catch (e) {}
   }
   if (!res.ok) throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
