@@ -264,3 +264,13 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Sesi hasil login sidik jari sama seperti login password (30 hari); kegagalan sidik jari masuk kunci 15 menit yang sama (5x gagal)
 - [x] Sidik jari tidak pernah meninggalkan HP (server hanya menyimpan public key); passkey terikat domain tokoku-a642.onrender.com — ganti domain harus daftar ulang
 - [x] Browser tanpa WebAuthn: kartu Keamanan menampilkan catatan "Browser ini tidak mendukung sidik jari"
+
+## Login sidik jari Warga (2026-12-20)
+- [x] Masuk aplikasi warga cukup sidik jari (passkey WebAuthn), tanpa isi nomor HP lagi
+- [x] Daftar sekali dari menu Akun setelah masuk pakai nomor HP (hanya warga terverifikasi); sesudah terdaftar, layar login menampilkan tombol "Masuk dengan sidik jari"
+- [x] Login nomor HP tetap jadi cadangan (ganti HP, sidik jari gagal, browser tidak mendukung); form nomor HP tetap ada di layar login
+- [x] Belum terdaftar di HP ini / dibatalkan: pesan jelas "Sidik jari belum terdaftar di HP ini. Masuk pakai nomor HP dulu, lalu daftarkan di menu Akun."
+- [x] Hapus sidik jari dari menu Akun (modal konfirmasi); bisa didaftarkan lagi kapan pun
+- [x] Kegagalan sidik jari masuk kunci 15 menit (5x gagal, per IP; terpisah dari kunci login Admin)
+- [x] Sidik jari tidak pernah meninggalkan HP (server hanya menyimpan public key); passkey terikat domain tokoku-a642.onrender.com dan per HP — ganti domain/HP harus daftar ulang
+- [x] Browser tanpa WebAuthn: menu Akun menampilkan catatan "Browser ini tidak mendukung sidik jari"

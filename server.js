@@ -422,6 +422,82 @@ function verifyRpAndFlags(authData, rpId) {
 async function listPasskeys() {
   return q('SELECT credential_id, public_key, sign_count FROM admin_passkeys ORDER BY created_at');
 }
+// Parse + verifikasi attestation pendaftaran passkey (dipakai Admin dan
+// Warga; kind challenge membedakan keduanya: 'register' / 'warga-register').
+// Mengembalikan { credentialId [base64url], key {alg,jwk}, signCount }.
+async function parseAttestation(body, rpId, kind) {
+  const resp = (body && body.response) || {};
+  await verifyClientData(resp.clientDataJSON, 'webauthn.create', kind, rpId);
+  const att = cborDecode(b64urlDecode(resp.attestationObject)).value;
+  if (!(att instanceof Map) || !Buffer.isBuffer(att.get('authData'))) throw new Error('Attestation tidak valid');
+  const authData = parseAuthData(att.get('authData'));
+  verifyRpAndFlags(authData, rpId);
+  if (!authData.at || !authData.credentialId || !authData.coseKey) throw new Error('Credential tidak valid');
+  return {
+    credentialId: b64url(authData.credentialId),
+    key: coseKeyToJwk(authData.coseKey),
+    signCount: authData.signCount,
+  };
+}
+// Verifikasi signature assertion login passkey (dipakai Admin dan Warga):
+// tanda tangan atas authenticatorData || sha256(clientDataJSON) memakai
+// public key tersimpan (JSON {alg,jwk}). ES256: ECDSA P-256 SHA-256,
+// signature format DER; RS256: RSA PKCS#1 v1.5 SHA-256.
+function verifyAssertionSignature(publicKeyJson, authDataRaw, clientDataRaw, signatureB64) {
+  const stored = JSON.parse(publicKeyJson);
+  const publicKey = crypto.createPublicKey({ key: stored.jwk, format: 'jwk' });
+  const signed = Buffer.concat([authDataRaw, crypto.createHash('sha256').update(clientDataRaw).digest()]);
+  const signature = b64urlDecode(signatureB64);
+  return stored.alg === -7
+    ? crypto.verify('sha256', signed, { key: publicKey, dsaEncoding: 'der' }, signature)
+    : crypto.verify('sha256', signed, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, signature);
+}
+
+// ============================================================================
+// FITUR: Login sidik jari Warga 2026-12-20 — passkey WebAuthn per warga.
+// - Daftar sekali dari menu Akun setelah masuk pakai nomor HP; sesudah itu
+//   masuk cukup sidik jari (discoverable credential: browser menampilkan
+//   passkey yang ada di HP, tanpa isi nomor). Login nomor HP tetap jadi
+//   cadangan. Model login warga TIDAK berubah (tanpa PIN/sesi server —
+//   ditunda pemilik); sidik jari ini murni kemudahan masuk.
+// - Memakai ulang helper Admin di atas (CBOR, COSE->JWK, challenge,
+//   RP ID/origin, verifikasi ES256/RS256). Challenge disimpan di tabel
+//   admin_challenges yang sama dengan kind 'warga-register'/'warga-login'
+//   supaya kode Admin tidak disentuh sama sekali.
+// - Kegagalan login sidik jari warga masuk rate-limit pola yang sama
+//   dengan login Admin (per IP, 5 gagal -> kunci 15 menit) tetapi map
+//   terpisah, supaya kegagalan warga tidak ikut mengunci login Admin
+//   dari IP yang sama (mis. satu rumah/NAT yang sama).
+// ============================================================================
+const wargaLoginAttempts = new Map(); // ip -> { count, lockedUntil }
+function wargaLoginLocked(ip) {
+  const rec = wargaLoginAttempts.get(ip);
+  return !!(rec && rec.lockedUntil && Date.now() < rec.lockedUntil);
+}
+function recordWargaLoginFail(ip) {
+  const rec = wargaLoginAttempts.get(ip) || { count: 0, lockedUntil: 0 };
+  rec.count += 1;
+  if (rec.count >= LOGIN_MAX_FAILS) {
+    rec.lockedUntil = Date.now() + LOGIN_LOCK_MS;
+    rec.count = 0;
+  }
+  wargaLoginAttempts.set(ip, rec);
+}
+function resetWargaLoginRate(ip) { wargaLoginAttempts.delete(ip); }
+async function listWargaPasskeys(wargaId) {
+  return q('SELECT credential_id, public_key, sign_count FROM warga_passkeys WHERE warga_id = ? ORDER BY created_at', [wargaId]);
+}
+// Bentuk warga yang dikirim ke klien saat login (nomor HP maupun sidik
+// jari — harus PERSIS sama supaya klien masuk dengan cara identik):
+// baris warga + photoHash (foto lewat /api/img/:hash) + passkeyEnabled
+// (status sidik jari untuk menu Akun; refresh/polling warga sudah
+// memanggil /api/login, jadi statusnya selalu segar tanpa endpoint baru).
+async function wargaLoginOut(warga) {
+  if (!warga) return null;
+  const pk = await qOne('SELECT COUNT(*) AS c FROM warga_passkeys WHERE warga_id = ?', [warga.id])
+    .catch(function () { return null; });
+  return { ...warga, photoHash: imgHash(warga.photo), passkeyEnabled: !!(pk && Number(pk.c) > 0) };
+}
 
 // FITUR: Performa 2026-11-14 — hash gambar untuk endpoint lite + cache
 // gambar klien. Hash = MD5 12 hex pertama dari string data-URL gambar
@@ -619,6 +695,21 @@ const SCHEMA_SQL = `
     challenge TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     expires_at INTEGER NOT NULL
+  );
+
+  -- FITUR: Login sidik jari Warga 2026-12-20 — passkey WebAuthn per warga
+  -- (discoverable credential, didaftarkan dari menu Akun setelah masuk
+  -- pakai nomor HP). Hanya credential_id + public key (JWK) yang disimpan;
+  -- sidik jari TIDAK PERNAH meninggalkan HP. Passkey terikat domain
+  -- (RP ID = tokoku-a642.onrender.com) dan per HP: ganti domain/HP harus
+  -- daftar ulang. Challenge memakai tabel admin_challenges yang sama
+  -- dengan kind 'warga-register'/'warga-login'.
+  CREATE TABLE IF NOT EXISTS warga_passkeys (
+    credential_id TEXT PRIMARY KEY,
+    warga_id INTEGER NOT NULL,
+    public_key TEXT NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
   );
 
   -- FITUR: Skala 2026-11-14 — gambar disimpan SEKALI per hash konten
@@ -1019,18 +1110,11 @@ async function handleApi(req, res, pathname, query) {
     const body = await readBody(req);
     try {
       const rpId = rpIdFromReq(req);
-      const resp = (body && body.response) || {};
-      await verifyClientData(resp.clientDataJSON, 'webauthn.create', 'register', rpId);
-      const att = cborDecode(b64urlDecode(resp.attestationObject)).value;
-      if (!(att instanceof Map) || !Buffer.isBuffer(att.get('authData'))) throw new Error('Attestation tidak valid');
-      const authData = parseAuthData(att.get('authData'));
-      verifyRpAndFlags(authData, rpId);
-      if (!authData.at || !authData.credentialId || !authData.coseKey) throw new Error('Credential tidak valid');
-      const key = coseKeyToJwk(authData.coseKey);
+      const parsed = await parseAttestation(body, rpId, 'register');
       await run(
         'INSERT INTO admin_passkeys (credential_id, public_key, sign_count, created_at) VALUES (?, ?, ?, ?) ' +
         'ON CONFLICT(credential_id) DO UPDATE SET public_key = excluded.public_key, sign_count = excluded.sign_count',
-        [b64url(authData.credentialId), JSON.stringify(key), authData.signCount, nowIso()]
+        [parsed.credentialId, JSON.stringify(parsed.key), parsed.signCount, nowIso()]
       );
       return sendJson(res, 200, { ok: true });
     } catch (e) {
@@ -1062,14 +1146,9 @@ async function handleApi(req, res, pathname, query) {
       const authDataRaw = b64urlDecode(resp.authenticatorData);
       const authData = parseAuthData(authDataRaw);
       verifyRpAndFlags(authData, rpId);
-      const stored = JSON.parse(row.public_key);
-      const publicKey = crypto.createPublicKey({ key: stored.jwk, format: 'jwk' });
-      const signed = Buffer.concat([authDataRaw, crypto.createHash('sha256').update(clientDataRaw).digest()]);
-      const signature = b64urlDecode(resp.signature);
-      const ok = stored.alg === -7
-        ? crypto.verify('sha256', signed, { key: publicKey, dsaEncoding: 'der' }, signature)
-        : crypto.verify('sha256', signed, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, signature);
-      if (!ok) throw new Error('Tanda tangan tidak valid');
+      if (!verifyAssertionSignature(row.public_key, authDataRaw, clientDataRaw, resp.signature)) {
+        throw new Error('Tanda tangan tidak valid');
+      }
       // sign_count diperbarui tapi tidak ditolak bila 0 (authenticator
       // platform/HP sering selalu mengirim 0).
       await run('UPDATE admin_passkeys SET sign_count = ? WHERE credential_id = ?', [authData.signCount, row.credential_id]).catch(function () {});
@@ -1265,8 +1344,111 @@ async function handleApi(req, res, pathname, query) {
     if (!phone) return sendError(res, 400, 'Nomor HP wajib diisi');
     const warga = await qOne('SELECT * FROM warga WHERE phone = ?', [phone]);
     // FITUR: Skala 2026-11-14 — foto profil diambil lewat /api/img/:hash.
-    const wargaOut = warga ? { ...warga, photoHash: imgHash(warga.photo) } : null;
-    return sendJson(res, 200, { found: !!warga, warga: wargaOut });
+    // FITUR: Login sidik jari Warga — wargaLoginOut menambahkan
+    // passkeyEnabled (status sidik jari untuk menu Akun).
+    return sendJson(res, 200, { found: !!warga, warga: await wargaLoginOut(warga) });
+  }
+
+  // ---- Login sidik jari Warga (passkey WebAuthn) ----------------------------
+  // Route login (tanpa :id) diletakkan SEBELUM route /api/warga/:id/* di
+  // bawah supaya tidak tertangkap pola :id. Daftar/hapus mengikuti model
+  // warga yang ada (API percaya wargaId; PIN/sesi warga ditunda pemilik) —
+  // pendaftaran hanya untuk warga terdaftar + approved.
+  if (pathname === '/api/warga/passkey/login/options' && req.method === 'POST') {
+    // Discoverable credential: TANPA allowCredentials, browser menampilkan
+    // passkey tokoku yang ada di HP ini.
+    return sendJson(res, 200, {
+      challenge: await newAdminChallenge('warga-login'),
+      rpId: rpIdFromReq(req),
+      userVerification: 'required',
+      timeout: 60000,
+    });
+  }
+  if (pathname === '/api/warga/passkey/login/verify' && req.method === 'POST') {
+    const ip = clientIp(req);
+    if (wargaLoginLocked(ip)) return sendError(res, 429, 'Terlalu banyak percobaan gagal. Coba lagi 15 menit lagi.');
+    const body = await readBody(req);
+    try {
+      const rpId = rpIdFromReq(req);
+      const resp = (body && body.response) || {};
+      const credId = String((body && (body.id || body.rawId)) || '');
+      const row = credId
+        ? await qOne('SELECT credential_id, warga_id, public_key, sign_count FROM warga_passkeys WHERE credential_id = ?', [credId])
+        : null;
+      if (!row) throw new Error('Credential tidak dikenal');
+      const clientDataRaw = await verifyClientData(resp.clientDataJSON, 'webauthn.get', 'warga-login', rpId);
+      const authDataRaw = b64urlDecode(resp.authenticatorData);
+      const authData = parseAuthData(authDataRaw);
+      verifyRpAndFlags(authData, rpId);
+      // userHandle discoverable credential = "warga-<id>" saat daftar;
+      // bila authenticator mengirimnya, harus cocok dengan pemilik credential.
+      if (resp.userHandle) {
+        const handle = b64urlDecode(resp.userHandle).toString('utf8');
+        if (handle !== 'warga-' + row.warga_id) throw new Error('Credential tidak cocok');
+      }
+      if (!verifyAssertionSignature(row.public_key, authDataRaw, clientDataRaw, resp.signature)) {
+        throw new Error('Tanda tangan tidak valid');
+      }
+      // sign_count diperbarui tapi tidak ditolak bila 0 (authenticator
+      // platform/HP sering selalu mengirim 0).
+      await run('UPDATE warga_passkeys SET sign_count = ? WHERE credential_id = ?', [authData.signCount, row.credential_id]).catch(function () {});
+      const warga = await qOne('SELECT * FROM warga WHERE id = ?', [row.warga_id]);
+      if (!warga) throw new Error('Warga tidak ditemukan');
+      resetWargaLoginRate(ip);
+      // Bentuk respons PERSIS sama dengan login nomor HP ({found, warga}).
+      return sendJson(res, 200, { found: true, warga: await wargaLoginOut(warga) });
+    } catch (e) {
+      recordWargaLoginFail(ip);
+      return sendError(res, 401, 'Sidik jari tidak dikenali.');
+    }
+  }
+  const wargaPasskeyRegOptionsMatch = pathname.match(/^\/api\/warga\/(\d+)\/passkey\/register\/options$/);
+  if (wargaPasskeyRegOptionsMatch && req.method === 'POST') {
+    const id = Number(wargaPasskeyRegOptionsMatch[1]);
+    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [id]);
+    if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
+    if (warga.status !== 'approved') return sendError(res, 400, 'Warga belum terverifikasi.');
+    const existing = await listWargaPasskeys(id);
+    return sendJson(res, 200, {
+      challenge: await newAdminChallenge('warga-register'),
+      rp: { id: rpIdFromReq(req), name: 'tokoku' },
+      user: { id: b64url(Buffer.from('warga-' + id, 'utf8')), name: warga.phone, displayName: warga.name },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      // Discoverable credential wajib: supaya login bisa tanpa
+      // allowCredentials (browser menemukan passkey di HP sendiri).
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      attestation: 'none',
+      timeout: 60000,
+      excludeCredentials: existing.map(function (p) { return { type: 'public-key', id: p.credential_id }; }),
+    });
+  }
+  const wargaPasskeyRegVerifyMatch = pathname.match(/^\/api\/warga\/(\d+)\/passkey\/register\/verify$/);
+  if (wargaPasskeyRegVerifyMatch && req.method === 'POST') {
+    const id = Number(wargaPasskeyRegVerifyMatch[1]);
+    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [id]);
+    if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
+    if (warga.status !== 'approved') return sendError(res, 400, 'Warga belum terverifikasi.');
+    const body = await readBody(req);
+    try {
+      const parsed = await parseAttestation(body, rpIdFromReq(req), 'warga-register');
+      await run(
+        'INSERT INTO warga_passkeys (credential_id, warga_id, public_key, sign_count, created_at) VALUES (?, ?, ?, ?, ?) ' +
+        'ON CONFLICT(credential_id) DO UPDATE SET warga_id = excluded.warga_id, ' +
+        'public_key = excluded.public_key, sign_count = excluded.sign_count',
+        [parsed.credentialId, id, JSON.stringify(parsed.key), parsed.signCount, nowIso()]
+      );
+      return sendJson(res, 200, { ok: true, passkeyEnabled: true });
+    } catch (e) {
+      return sendError(res, 400, 'Pendaftaran sidik jari gagal. Coba lagi.');
+    }
+  }
+  const wargaPasskeyRemoveMatch = pathname.match(/^\/api\/warga\/(\d+)\/passkey\/remove$/);
+  if (wargaPasskeyRemoveMatch && req.method === 'POST') {
+    const id = Number(wargaPasskeyRemoveMatch[1]);
+    const warga = await qOne('SELECT id FROM warga WHERE id = ?', [id]);
+    if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
+    await run('DELETE FROM warga_passkeys WHERE warga_id = ?', [id]);
+    return sendJson(res, 200, { ok: true, passkeyEnabled: false });
   }
 
   // FITUR: Foto profil warga — ubah foto/nama/blok/nomor rumah warga.
