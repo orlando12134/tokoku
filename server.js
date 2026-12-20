@@ -261,6 +261,27 @@ function adminProtected(pathname, method) {
   if (pathname === '/api/admin/passkey/register/options' && method === 'POST') return true;
   if (pathname === '/api/admin/passkey/register/verify' && method === 'POST') return true;
   if (pathname === '/api/admin/passkey/remove' && method === 'POST') return true;
+  // FITUR: Aplikasi Kasir terpisah 2026-12-20 — pengelolaan PIN kasir
+  // (atur/ganti/nonaktifkan + status untuk kartu Keamanan) hanya Admin.
+  // Route-nya berada sebelum guard (cek sesi eksplisit di handler);
+  // pencantuman di sini lapisan kedua. Endpoint /api/kasir/* TIDAK di
+  // sini: sesi kasir memang boleh ke sana (cek eksplisit per handler),
+  // dan endpoint penjualan (/api/sales*) di atas dibuka untuk sesi kasir
+  // lewat kasirAllowed() pada guard — selain itu sesi kasir ditolak 401
+  // di semua endpoint adminProtected lain (profit, orders, top-up, dst).
+  if (pathname === '/api/admin/kasir/pin' && method === 'POST') return true;
+  if (pathname === '/api/admin/kasir/pin/disable' && method === 'POST') return true;
+  if (pathname === '/api/admin/kasir/pin/status' && method === 'GET') return true;
+  return false;
+}
+// FITUR: Aplikasi Kasir terpisah 2026-12-20 — endpoint adminProtected yang
+// JUGA boleh diakses sesi kasir (pegawai): hanya penjualan kasir itu
+// sendiri (buat, riwayat, batal, struk). Di luar daftar ini sesi kasir
+// tidak punya akses apa pun ke endpoint terlindungi.
+function kasirAllowed(pathname, method) {
+  if (pathname === '/api/sales' && (method === 'GET' || method === 'POST')) return true;
+  if (/^\/api\/sales\/\d+\/cancel$/.test(pathname) && method === 'POST') return true;
+  if (/^\/api\/sales\/\d+\/struk$/.test(pathname) && method === 'GET') return true;
   return false;
 }
 // Seed/reset dari env saat start (lihat komentar blok di atas).
@@ -499,6 +520,83 @@ async function wargaLoginOut(warga) {
   return { ...warga, photoHash: imgHash(warga.photo), passkeyEnabled: !!(pk && Number(pk.c) > 0) };
 }
 
+// ============================================================================
+// FITUR: Aplikasi Kasir terpisah 2026-12-20 — Kasir jadi aplikasi sendiri
+// di /kasir (shortcut layar utama sendiri), server + database tetap sama
+// dengan Warga/Admin sehingga katalog, stok, penjualan, dan keuntungan
+// selalu terintegrasi. Tab Kasir di Admin tetap ada untuk pemilik.
+// - Login kasir TERPISAH untuk pegawai: PIN kasir (4-12 karakter) diatur
+//   Admin dari kartu Keamanan, disimpan hash scrypt di settings kunci
+//   kasir_pin_hash (getSettings hanya mengembalikan tiga kunci toko, jadi
+//   hash tidak pernah keluar lewat API). Awalnya belum ada PIN -> login
+//   kasir nonaktif sampai Admin mengaturnya.
+// - Login sidik jari kasir (passkey WebAuthn, helper yang sama dengan
+//   Admin/Warga): PIN dipakai masuk pertama kali + mendaftarkan sidik
+//   jari perangkat kasir, sesudah itu cukup sidik jari; PIN tetap
+//   cadangan. Menonaktifkan PIN dari Admin menghapus SEMUA sesi kasir
+//   DAN semua passkey kasir, supaya sidik jari tidak bisa melewati
+//   penonaktifan; login sidik jari juga ditolak bila PIN tidak diatur.
+// - Sesi kasir: token acak 32 byte, hanya sha256 disimpan di tabel
+//   kasir_sessions, berlaku 30 hari (pola sesi Admin).
+// - Lingkup akses sesi kasir SEMPIT: hanya endpoint kasir
+//   (/api/kasir/products/lite, /api/kasir/warga/lite, /api/sales*,
+//   passkey kasir). Keuntungan, saldo/top-up, pesanan online,
+//   pengaturan, ubah barang, dan chat tetap admin-only (401 untuk sesi
+//   kasir). Harga modal tidak pernah dikirim ke sesi kasir (serializer
+//   produk publik + costPrice dibuang dari respons sales untuk kasir).
+// - Kegagalan login PIN/sidik jari kasir masuk rate-limit pola Admin
+//   (per IP, 5 gagal -> kunci 15 menit) dengan map terpisah, supaya
+//   tidak ikut mengunci login Admin/warga dari IP yang sama.
+// ============================================================================
+const KASIR_SESSION_DAYS = 30;
+const kasirLoginAttempts = new Map(); // ip -> { count, lockedUntil }
+function kasirLoginLocked(ip) {
+  const rec = kasirLoginAttempts.get(ip);
+  return !!(rec && rec.lockedUntil && Date.now() < rec.lockedUntil);
+}
+function recordKasirLoginFail(ip) {
+  const rec = kasirLoginAttempts.get(ip) || { count: 0, lockedUntil: 0 };
+  rec.count += 1;
+  if (rec.count >= LOGIN_MAX_FAILS) {
+    rec.lockedUntil = Date.now() + LOGIN_LOCK_MS;
+    rec.count = 0;
+  }
+  kasirLoginAttempts.set(ip, rec);
+}
+function resetKasirLoginRate(ip) { kasirLoginAttempts.delete(ip); }
+async function createKasirSession() {
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + KASIR_SESSION_DAYS * 24 * 3600 * 1000).toISOString();
+  await run('INSERT INTO kasir_sessions (token_hash, expires_at) VALUES (?, ?)', [sha256Hex(token), expiresAt]);
+  return { token, expiresAt };
+}
+let lastKasirSessionCleanup = 0;
+async function requireKasir(req) {
+  try {
+    const token = bearerToken(req);
+    if (!token) return false;
+    if (Date.now() - lastKasirSessionCleanup > 3600 * 1000) {
+      lastKasirSessionCleanup = Date.now();
+      await run('DELETE FROM kasir_sessions WHERE expires_at <= ?', [nowIso()]).catch(function () {});
+    }
+    const row = await qOne(
+      'SELECT token_hash FROM kasir_sessions WHERE token_hash = ? AND expires_at > ?',
+      [sha256Hex(token), nowIso()]
+    );
+    return !!row;
+  } catch (e) { return false; }
+}
+async function requireKasirOrAdmin(req) {
+  return (await requireKasir(req)) || (await requireAdmin(req));
+}
+async function deleteKasirSession(req) {
+  const token = bearerToken(req);
+  if (token) await run('DELETE FROM kasir_sessions WHERE token_hash = ?', [sha256Hex(token)]).catch(function () {});
+}
+async function listKasirPasskeys() {
+  return q('SELECT credential_id, public_key, sign_count FROM kasir_passkeys ORDER BY created_at');
+}
+
 // FITUR: Performa 2026-11-14 — hash gambar untuk endpoint lite + cache
 // gambar klien. Hash = MD5 12 hex pertama dari string data-URL gambar
 // (encoding base64 deterministik, jadi gambar yang sama selalu hash yang
@@ -707,6 +805,27 @@ const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS warga_passkeys (
     credential_id TEXT PRIMARY KEY,
     warga_id INTEGER NOT NULL,
+    public_key TEXT NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  -- FITUR: Aplikasi Kasir terpisah 2026-12-20 — sesi login kasir (PIN /
+  -- sidik jari) untuk pegawai, pola sama dengan admin_sessions: token
+  -- acak 32 byte, hanya sha256 disimpan, berlaku 30 hari. Sesi kasir
+  -- hanya boleh endpoint kasir; menonaktifkan PIN kasir dari Admin
+  -- menghapus semua baris tabel ini.
+  CREATE TABLE IF NOT EXISTS kasir_sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL
+  );
+
+  -- Passkey sidik jari perangkat kasir (satu akun kasir, boleh beberapa
+  -- perangkat). Didaftarkan setelah masuk pakai PIN; menonaktifkan PIN
+  -- kasir menghapus semua baris tabel ini juga. Challenge memakai tabel
+  -- admin_challenges dengan kind 'kasir-register'/'kasir-login'.
+  CREATE TABLE IF NOT EXISTS kasir_passkeys (
+    credential_id TEXT PRIMARY KEY,
     public_key TEXT NOT NULL,
     sign_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
@@ -968,10 +1087,13 @@ const MIME = {
 
 function serveStatic(req, res, urlPath) {
   let rel = decodeURIComponent(urlPath);
-  // FITUR: Aplikasi terpisah — "/" = aplikasi Warga, "/admin" = aplikasi Admin.
-  // Satu server + satu database; data (pesanan, saldo, chat) tetap bersama.
+  // FITUR: Aplikasi terpisah — "/" = aplikasi Warga, "/admin" = aplikasi
+  // Admin, "/kasir" = aplikasi Kasir (login PIN/sidik jari pegawai).
+  // Satu server + satu database; data (pesanan, saldo, chat, penjualan)
+  // tetap bersama dan terintegrasi.
   if (rel === '/' || rel === '') rel = '/warga.html';
   if (rel === '/admin' || rel === '/admin/') rel = '/admin.html';
+  if (rel === '/kasir' || rel === '/kasir/') rel = '/kasir.html';
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   // Cegah path traversal keluar dari public/
   if (!filePath.startsWith(PUBLIC_DIR)) {
@@ -1165,11 +1287,165 @@ async function handleApi(req, res, pathname, query) {
     await run('DELETE FROM admin_passkeys');
     return sendJson(res, 200, { ok: true });
   }
+  // ---- Aplikasi Kasir terpisah: PIN + sidik jari pegawai -------------------
+  // Route kasir berada SEBELUM guard adminProtected di bawah, jadi sesi
+  // dicek eksplisit di tiap handler. Pengelolaan PIN hanya Admin;
+  // endpoint kasir boleh sesi kasir ATAU admin; login PIN/sidik jari
+  // publik (justru dipakai untuk masuk). Hati-hati: /api/admin/kasir/*
+  // (pengelolaan PIN) beda dari /api/kasir/* (aplikasi kasir).
+  if (pathname === '/api/admin/kasir/pin/status' && req.method === 'GET') {
+    if (!(await requireAdmin(req))) return sendError(res, 401, 'Sesi admin tidak valid. Silakan login lagi.');
+    const pinHash = await getAdminSetting('kasir_pin_hash');
+    return sendJson(res, 200, { pinSet: !!pinHash });
+  }
+  if (pathname === '/api/admin/kasir/pin' && req.method === 'POST') {
+    if (!(await requireAdmin(req))) return sendError(res, 401, 'Sesi admin tidak valid. Silakan login lagi.');
+    const body = await readBody(req);
+    const pin = String((body && body.pin) || '');
+    if (pin.length < 4 || pin.length > 12) {
+      return sendError(res, 400, 'PIN kasir harus 4-12 karakter.');
+    }
+    await setAdminSetting('kasir_pin_hash', hashPassword(pin));
+    return sendJson(res, 200, { ok: true, pinSet: true });
+  }
+  if (pathname === '/api/admin/kasir/pin/disable' && req.method === 'POST') {
+    if (!(await requireAdmin(req))) return sendError(res, 401, 'Sesi admin tidak valid. Silakan login lagi.');
+    // Nonaktifkan login kasir sepenuhnya: PIN dihapus, semua sesi kasir
+    // dicabut, dan semua sidik jari kasir dihapus supaya tidak ada jalan
+    // masuk yang tersisa.
+    await deleteAdminSetting('kasir_pin_hash');
+    await run('DELETE FROM kasir_sessions');
+    await run('DELETE FROM kasir_passkeys');
+    return sendJson(res, 200, { ok: true, pinSet: false });
+  }
+  if (pathname === '/api/kasir/status' && req.method === 'GET') {
+    const pinHash = await getAdminSetting('kasir_pin_hash');
+    const pk = await qOne('SELECT COUNT(*) AS c FROM kasir_passkeys').catch(function () { return null; });
+    return sendJson(res, 200, { pinSet: !!pinHash, passkeyEnabled: !!(pk && Number(pk.c) > 0) });
+  }
+  if (pathname === '/api/kasir/login' && req.method === 'POST') {
+    const ip = clientIp(req);
+    if (kasirLoginLocked(ip)) return sendError(res, 429, 'Terlalu banyak percobaan gagal. Coba lagi 15 menit lagi.');
+    const body = await readBody(req);
+    const pinHash = await getAdminSetting('kasir_pin_hash');
+    if (!pinHash) return sendError(res, 400, 'PIN kasir belum diatur. Minta Admin mengaturnya di menu Keamanan.');
+    if (!verifyPassword(String((body && body.pin) || ''), pinHash)) {
+      recordKasirLoginFail(ip);
+      return sendError(res, 401, 'PIN salah.');
+    }
+    resetKasirLoginRate(ip);
+    const sess = await createKasirSession();
+    return sendJson(res, 200, { ok: true, token: sess.token, expiresAt: sess.expiresAt });
+  }
+  if (pathname === '/api/kasir/logout' && req.method === 'POST') {
+    await deleteKasirSession(req);
+    return sendJson(res, 200, { ok: true });
+  }
+  if (pathname === '/api/kasir/me' && req.method === 'GET') {
+    if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
+    return sendJson(res, 200, { ok: true });
+  }
+  // Daftar barang grid kasir: termasuk barang tersembunyi (boleh dijual
+  // di toko fisik), serializer publik — harga modal TIDAK pernah ikut.
+  if (pathname === '/api/kasir/products/lite' && req.method === 'GET') {
+    if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
+    const rows = await q('SELECT * FROM products ORDER BY name COLLATE NOCASE ASC');
+    return sendJson(res, 200, rows.map(function (p) { return publicProduct(p, true); }));
+  }
+  // Warga terverifikasi untuk pemilih pembayaran saldo: hanya field yang
+  // dibutuhkan kasir (id, nama, saldo, hash foto).
+  if (pathname === '/api/kasir/warga/lite' && req.method === 'GET') {
+    if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
+    const rows = await q("SELECT * FROM warga WHERE status = 'approved' ORDER BY name COLLATE NOCASE ASC, id ASC");
+    return sendJson(res, 200, rows.map(function (w) {
+      return { id: w.id, name: w.name, balance: w.balance, photoHash: imgHash(w.photo) };
+    }));
+  }
+  if (pathname === '/api/kasir/passkey/register/options' && req.method === 'POST') {
+    if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
+    const existing = await listKasirPasskeys();
+    return sendJson(res, 200, {
+      challenge: await newAdminChallenge('kasir-register'),
+      rp: { id: rpIdFromReq(req), name: 'tokoku' },
+      user: { id: b64url(Buffer.from('kasir')), name: 'kasir', displayName: 'Kasir tokoku' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
+      attestation: 'none',
+      timeout: 60000,
+      excludeCredentials: existing.map(function (p) { return { type: 'public-key', id: p.credential_id }; }),
+    });
+  }
+  if (pathname === '/api/kasir/passkey/register/verify' && req.method === 'POST') {
+    if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
+    const body = await readBody(req);
+    try {
+      const parsed = await parseAttestation(body, rpIdFromReq(req), 'kasir-register');
+      await run(
+        'INSERT INTO kasir_passkeys (credential_id, public_key, sign_count, created_at) VALUES (?, ?, ?, ?) ' +
+        'ON CONFLICT(credential_id) DO UPDATE SET public_key = excluded.public_key, sign_count = excluded.sign_count',
+        [parsed.credentialId, JSON.stringify(parsed.key), parsed.signCount, nowIso()]
+      );
+      return sendJson(res, 200, { ok: true });
+    } catch (e) {
+      return sendError(res, 400, 'Pendaftaran sidik jari gagal. Coba lagi.');
+    }
+  }
+  if (pathname === '/api/kasir/passkey/login/options' && req.method === 'POST') {
+    const existing = await listKasirPasskeys();
+    if (!existing.length) return sendError(res, 400, 'Sidik jari kasir belum terdaftar.');
+    return sendJson(res, 200, {
+      challenge: await newAdminChallenge('kasir-login'),
+      rpId: rpIdFromReq(req),
+      allowCredentials: existing.map(function (p) { return { type: 'public-key', id: p.credential_id }; }),
+      userVerification: 'required',
+      timeout: 60000,
+    });
+  }
+  if (pathname === '/api/kasir/passkey/login/verify' && req.method === 'POST') {
+    const ip = clientIp(req);
+    if (kasirLoginLocked(ip)) return sendError(res, 429, 'Terlalu banyak percobaan gagal. Coba lagi 15 menit lagi.');
+    const body = await readBody(req);
+    try {
+      // PIN adalah gerbang utama login kasir: bila PIN belum diatur /
+      // dinonaktifkan, sidik jari tidak boleh jadi jalan masuk (passkey
+      // ikut dihapus saat penonaktifan; cek ini lapisan kedua).
+      const pinHash = await getAdminSetting('kasir_pin_hash');
+      if (!pinHash) throw new Error('PIN kasir belum diatur');
+      const rpId = rpIdFromReq(req);
+      const resp = (body && body.response) || {};
+      const credId = String((body && (body.id || body.rawId)) || '');
+      const row = credId ? await qOne('SELECT credential_id, public_key, sign_count FROM kasir_passkeys WHERE credential_id = ?', [credId]) : null;
+      if (!row) throw new Error('Credential tidak dikenal');
+      const clientDataRaw = await verifyClientData(resp.clientDataJSON, 'webauthn.get', 'kasir-login', rpId);
+      const authDataRaw = b64urlDecode(resp.authenticatorData);
+      const authData = parseAuthData(authDataRaw);
+      verifyRpAndFlags(authData, rpId);
+      if (!verifyAssertionSignature(row.public_key, authDataRaw, clientDataRaw, resp.signature)) {
+        throw new Error('Tanda tangan tidak valid');
+      }
+      await run('UPDATE kasir_passkeys SET sign_count = ? WHERE credential_id = ?', [authData.signCount, row.credential_id]).catch(function () {});
+      resetKasirLoginRate(ip);
+      const sess = await createKasirSession();
+      return sendJson(res, 200, { ok: true, token: sess.token, expiresAt: sess.expiresAt });
+    } catch (e) {
+      recordKasirLoginFail(ip);
+      return sendError(res, 401, 'Sidik jari tidak dikenali.');
+    }
+  }
+  if (pathname === '/api/kasir/passkey/remove' && req.method === 'POST') {
+    if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
+    await run('DELETE FROM kasir_passkeys');
+    return sendJson(res, 200, { ok: true });
+  }
   // FITUR: Keamanan Admin — endpoint admin wajib sesi login; endpoint warga
   // tetap publik (katalog, login/daftar warga, pesanan warga, chat warga,
-  // saldo/top-up warga).
+  // saldo/top-up warga). Pengecualian kasir: endpoint penjualan boleh
+  // sesi kasir (kasirAllowed); semua endpoint terlindungi lain tetap
+  // admin-only sehingga sesi kasir ditolak 401 di sana.
   if (adminProtected(pathname, req.method) && !(await requireAdmin(req))) {
-    return sendError(res, 401, 'Sesi admin tidak valid. Silakan login lagi.');
+    if (!(kasirAllowed(pathname, req.method) && await requireKasir(req))) {
+      return sendError(res, 401, 'Sesi admin tidak valid. Silakan login lagi.');
+    }
   }
 
   // FITUR: Skala 2026-11-14 — sajikan gambar sebagai file terpisah yang
@@ -1919,13 +2195,15 @@ async function handleApi(req, res, pathname, query) {
   // ---- Kasir + Keuntungan ---------------------------------------------------
   // FITUR: Kasir + Keuntungan 2026-12-20 — penjualan langsung di toko oleh
   // Admin, terintegrasi katalog + stok yang sama dengan pesanan online.
-  // Semua endpoint di bagian ini wajib sesi Admin (lihat adminProtected).
+  // FITUR: Aplikasi Kasir terpisah 2026-12-20 — endpoint penjualan juga
+  // boleh sesi kasir (pegawai, lihat kasirAllowed); harga modal per baris
+  // hanya dikirim ke sesi Admin, TIDAK PERNAH ke sesi kasir.
   // Harga SELALU diambil dari database server (klien hanya mengirim
   // productId + qty): tunai/QRIS memakai harga biasa, saldo warga memakai
   // harga spesial saldo bila ada. Snapshot per baris (nama, harga
   // dikenakan, harga modal, hash foto) disimpan di sale_items supaya
   // riwayat + keuntungan tidak berubah walau barang diubah admin.
-  function saleOut(sale, items, wargaName) {
+  function saleOut(sale, items, wargaName, includeCost) {
     return {
       id: sale.id,
       paymentMethod: sale.payment_method,
@@ -1937,10 +2215,12 @@ async function handleApi(req, res, pathname, query) {
       status: sale.status,
       createdAt: sale.created_at,
       items: (items || []).map(function (it) {
-        return {
+        const out = {
           productId: it.product_id, name: it.name, price: it.price,
-          costPrice: it.cost_price, qty: it.qty, imageHash: it.image_hash,
+          qty: it.qty, imageHash: it.image_hash,
         };
+        if (includeCost) out.costPrice = it.cost_price;
+        return out;
       }),
     };
   }
@@ -2041,7 +2321,7 @@ async function handleApi(req, res, pathname, query) {
       const w2 = await qOne('SELECT balance FROM warga WHERE id = ?', [warga.id]);
       wargaBalance = w2 ? w2.balance : null;
     }
-    return sendJson(res, 201, { ok: true, sale: saleOut(sale, saleItems, warga ? warga.name : null), wargaBalance });
+    return sendJson(res, 201, { ok: true, sale: saleOut(sale, saleItems, warga ? warga.name : null, await requireAdmin(req)), wargaBalance });
   }
 
   // FITUR: Riwayat penjualan kasir per tanggal (hari kalender WIB).
@@ -2074,9 +2354,10 @@ async function handleApi(req, res, pathname, query) {
       totals.omzet += s.total;
       if (totals.byMethod[s.payment_method] !== undefined) totals.byMethod[s.payment_method] += s.total;
     }
+    const includeCost = await requireAdmin(req);
     return sendJson(res, 200, {
       date,
-      sales: sales.map(function (s) { return saleOut(s, itemsBySale[s.id] || [], s.warga_name); }),
+      sales: sales.map(function (s) { return saleOut(s, itemsBySale[s.id] || [], s.warga_name, includeCost); }),
       totals,
     });
   }
@@ -2105,7 +2386,7 @@ async function handleApi(req, res, pathname, query) {
       'SELECT s.*, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
       [id]
     );
-    return sendJson(res, 200, { ok: true, sale: saleOut(updated, items, updated.warga_name) });
+    return sendJson(res, 200, { ok: true, sale: saleOut(updated, items, updated.warga_name, await requireAdmin(req)) });
   }
 
   // FITUR: Struk penjualan kasir — halaman HTML gaya kertas thermal +

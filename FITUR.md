@@ -274,3 +274,12 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Kegagalan sidik jari masuk kunci 15 menit (5x gagal, per IP; terpisah dari kunci login Admin)
 - [x] Sidik jari tidak pernah meninggalkan HP (server hanya menyimpan public key); passkey terikat domain tokoku-a642.onrender.com dan per HP — ganti domain/HP harus daftar ulang
 - [x] Browser tanpa WebAuthn: menu Akun menampilkan catatan "Browser ini tidak mendukung sidik jari"
+
+## Aplikasi Kasir terpisah (2026-12-20)
+- [x] Kasir jadi aplikasi sendiri di alamat /kasir (shortcut layar utama sendiri, nama "Kasir tokoku", warna tema cokelat #b45309 supaya mudah dibedakan dari Warga/Admin yang hijau), server + database tetap sama sehingga katalog, stok, penjualan, dan keuntungan selalu terintegrasi
+- [x] Login kasir terpisah untuk pegawai: PIN kasir (4-12 karakter) diatur Admin dari kartu Keamanan (atur/ganti/nonaktifkan); awalnya belum ada PIN, layar login kasir menampilkan "PIN kasir belum diatur. Minta Admin mengaturnya di menu Keamanan."
+- [x] Login sidik jari kasir juga bisa: PIN dipakai masuk pertama kali + mendaftarkan sidik jari perangkat kasir, sesudah itu cukup sidik jari; PIN tetap cadangan; hapus sidik jari dari aplikasi kasir (modal konfirmasi)
+- [x] Sesi kasir hanya bisa menu kasir (jual tunai/QRIS/saldo warga, riwayat, batal, struk) — tidak bisa lihat keuntungan, saldo/top-up, pesanan online, pengaturan, ubah barang, atau chat; harga modal tidak pernah tampil di aplikasi kasir
+- [x] Menonaktifkan login kasir dari Admin mencabut semua sesi kasir + menghapus sidik jari kasir; pegawai langsung tidak bisa masuk sampai PIN diatur lagi
+- [x] Kegagalan login PIN/sidik jari kasir masuk kunci 15 menit (5x gagal, per IP; terpisah dari kunci login Admin/warga); sesi kasir berlaku 30 hari
+- [x] Tab Kasir di Admin tetap ada untuk pemilik, tidak berubah
