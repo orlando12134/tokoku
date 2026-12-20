@@ -194,11 +194,12 @@ async function api(path, opts) {
   try { data = await res.json(); } catch (e) { data = null; }
   // FITUR: Keamanan Admin — sesi ditolak server (401): admin.js mendefinisikan
   // onUnauthorized (bersihkan token + tampilkan layar login). Endpoint login
-  // sendiri dikecualikan (form login yang menangani errornya). PERHATIAN:
+  // sendiri (password + sidik jari) dikecualikan (form login yang menangani
+  // errornya). PERHATIAN:
   // path di sini TANPA awalan /api (pemanggil memakai '/admin/login',
   // bukan '/api/admin/login') — salah tulis di sini membuat layar login
   // ter-render ulang dan pesan error login hilang.
-  if (res.status === 401 && path !== '/admin/login' && typeof onUnauthorized === 'function') {
+  if (res.status === 401 && path !== '/admin/login' && path !== '/admin/passkey/login/verify' && typeof onUnauthorized === 'function') {
     try { onUnauthorized(); } catch (e) {}
   }
   if (!res.ok) throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));

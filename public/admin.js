@@ -59,6 +59,25 @@ var lastLive = { home: '', orders: '', warga: '', topups: '', threads: '', produ
 var adminAuthed = false;
 var adminTotpEnabled = false;
 var adminHasPassword = false;
+// FITUR: Login sidik jari Admin 2026-12-20 — passkey WebAuthn. Status dari
+// /api/admin/status; tombol sidik jari hanya tampil bila terdaftar dan
+// browser mendukung WebAuthn. Password + authenticator tetap cadangan.
+var adminPasskeyEnabled = false;
+function passkeySupported() { return !!window.PublicKeyCredential; }
+function b64urlToBuf(s) {
+  var b64 = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  var bin = atob(b64);
+  var buf = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  return buf.buffer;
+}
+function bufToB64url(buf) {
+  var bytes = new Uint8Array(buf);
+  var bin = '';
+  for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
 function onUnauthorized() {
   setAdminToken(null);
   adminAuthed = false;
@@ -69,7 +88,8 @@ async function initAdminAuth() {
     var st = await api('/admin/status');
     adminHasPassword = !!st.hasPassword;
     adminTotpEnabled = !!st.totpEnabled;
-  } catch (e) { adminHasPassword = true; adminTotpEnabled = false; }
+    adminPasskeyEnabled = !!st.passkeyEnabled;
+  } catch (e) { adminHasPassword = true; adminTotpEnabled = false; adminPasskeyEnabled = false; }
   if (adminToken) {
     try {
       var me = await api('/admin/me');
@@ -88,6 +108,12 @@ function renderLogin() {
     (adminHasPassword
       ? '<p class="muted">Aplikasi admin dilindungi password dan authenticator. Masuk untuk melanjutkan.</p>'
       : '<p class="muted"><b>Password admin belum diatur.</b> Hubungi pengelola untuk mengatur password awal, lalu masuk di sini.</p>') +
+    // FITUR: Login sidik jari — tombol tampil bila passkey terdaftar dan
+    // browser mendukung; form password di bawahnya tetap ada sebagai cadangan.
+    (adminPasskeyEnabled && passkeySupported()
+      ? '<button type="button" class="btn btn-primary btn-block" onclick="doPasskeyLogin()">Masuk dengan sidik jari</button>' +
+        '<p class="muted" style="text-align:center">atau masuk pakai password</p>'
+      : '') +
     '<label>Password admin<input id="adminLoginPass" type="password" autocomplete="current-password" placeholder="Password admin"></label>' +
     (adminTotpEnabled ? '<label>Kode authenticator (6 digit)<input id="adminLoginTotp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></label>' : '') +
     '<p id="adminLoginErr" class="err" hidden></p>' +
@@ -118,6 +144,98 @@ async function doAdminLogout() {
   setAdminToken(null);
   adminAuthed = false;
   renderLogin();
+}
+// FITUR: Login sidik jari Admin 2026-12-20 — masuk Admin cukup sidik jari
+// (passkey WebAuthn), tanpa isi password + kode authenticator. Sesi yang
+// didapat sama seperti login password (30 hari).
+async function doPasskeyLogin() {
+  var errEl = $('adminLoginErr');
+  var fail = function (m) { if (errEl) { errEl.textContent = m; errEl.hidden = false; } };
+  try {
+    var opts = await api('/admin/passkey/login/options', { method: 'POST', body: {} });
+    var cred = await navigator.credentials.get({
+      publicKey: {
+        challenge: b64urlToBuf(opts.challenge),
+        rpId: opts.rpId,
+        allowCredentials: (opts.allowCredentials || []).map(function (c) { return { type: 'public-key', id: b64urlToBuf(c.id) }; }),
+        userVerification: opts.userVerification || 'required',
+        timeout: opts.timeout || 60000
+      }
+    });
+    if (!cred) return fail('Sidik jari dibatalkan.');
+    var r = await api('/admin/passkey/login/verify', {
+      method: 'POST',
+      body: {
+        id: cred.id,
+        rawId: bufToB64url(cred.rawId),
+        type: cred.type,
+        response: {
+          clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+          authenticatorData: bufToB64url(cred.response.authenticatorData),
+          signature: bufToB64url(cred.response.signature),
+          userHandle: cred.response.userHandle ? bufToB64url(cred.response.userHandle) : null
+        }
+      }
+    });
+    setAdminToken(r.token);
+    adminAuthed = true;
+    toast('Berhasil masuk.');
+    render();
+  } catch (e) {
+    fail(e.message || 'Sidik jari tidak dikenali. Masuk pakai password saja.');
+  }
+}
+// Daftarkan sidik jari HP ini (hanya bisa saat sudah login Admin).
+async function registerPasskey() {
+  try {
+    var opts = await api('/admin/passkey/register/options', { method: 'POST', body: {} });
+    var cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: b64urlToBuf(opts.challenge),
+        rp: opts.rp,
+        user: { id: b64urlToBuf(opts.user.id), name: opts.user.name, displayName: opts.user.displayName },
+        pubKeyCredParams: opts.pubKeyCredParams,
+        authenticatorSelection: opts.authenticatorSelection,
+        attestation: opts.attestation || 'none',
+        timeout: opts.timeout || 60000,
+        excludeCredentials: (opts.excludeCredentials || []).map(function (c) { return { type: 'public-key', id: b64urlToBuf(c.id) }; })
+      }
+    });
+    if (!cred) { toast('Pendaftaran sidik jari dibatalkan.', false); return; }
+    await api('/admin/passkey/register/verify', {
+      method: 'POST',
+      body: {
+        id: cred.id,
+        rawId: bufToB64url(cred.rawId),
+        type: cred.type,
+        response: {
+          clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+          attestationObject: bufToB64url(cred.response.attestationObject)
+        }
+      }
+    });
+    adminPasskeyEnabled = true;
+    toast('Sidik jari terdaftar. Berikutnya masuk Admin cukup sidik jari.');
+    render();
+  } catch (e) {
+    toast('Gagal mendaftarkan sidik jari: ' + (e.message || e), false);
+  }
+}
+function openPasskeyRemove() {
+  openConfirmModal({
+    title: 'Hapus sidik jari?',
+    message: 'Setelah dihapus, masuk Admin kembali memakai password + authenticator. Sidik jari bisa didaftarkan lagi kapan pun dari kartu Keamanan.',
+    confirmText: 'Ya, hapus sidik jari',
+    cancelText: 'Tidak jadi',
+    onConfirm: async function () {
+      try {
+        await api('/admin/passkey/remove', { method: 'POST', body: {} });
+        adminPasskeyEnabled = false;
+        toast('Sidik jari dihapus.');
+        render();
+      } catch (e) { toast('Gagal menghapus sidik jari: ' + (e.message || e), false); }
+    }
+  });
 }
 // FITUR: Keamanan Admin — cetak struk memakai fetch + token (bukan
 // window.open langsung, karena struk kini wajib sesi login); HTML struk
@@ -411,6 +529,19 @@ async function renderAdminHome(view) {
       ? '<button type="button" class="btn btn-secondary btn-block" onclick="openTotpDisable()">Nonaktifkan authenticator</button>'
       : '<button type="button" class="btn btn-secondary btn-block" onclick="openTotpSetup()">Aktifkan authenticator</button>') +
     '<button type="button" class="btn btn-secondary btn-block" onclick="openChangePassword()">Ubah password admin</button>' +
+    // FITUR: Login sidik jari Admin 2026-12-20 — status + daftar/hapus
+    // passkey. Daftar hanya bisa dari sini (sudah login); sesudah terdaftar
+    // masuk Admin cukup sidik jari, password + authenticator jadi cadangan.
+    '<p>Sidik jari: <b>' + (adminPasskeyEnabled ? 'Terdaftar' : 'Belum terdaftar') + '</b></p>' +
+    (passkeySupported()
+      ? '<p class="muted">' + (adminPasskeyEnabled
+          ? 'Masuk Admin bisa cukup pakai sidik jari HP ini, tanpa isi password. Password + authenticator tetap bisa dipakai sebagai cadangan.'
+          : 'Daftarkan sidik jari HP ini supaya berikutnya masuk Admin cukup sidik jari, tanpa isi password.') + '</p>' +
+        '<button type="button" class="btn btn-secondary btn-block" onclick="registerPasskey()">Daftarkan sidik jari</button>' +
+        (adminPasskeyEnabled
+          ? '<button type="button" class="btn btn-secondary btn-block" onclick="openPasskeyRemove()">Hapus sidik jari</button>'
+          : '')
+      : '<p class="muted">Browser ini tidak mendukung sidik jari. Buka Admin dari Chrome di HP untuk mendaftarkan sidik jari.</p>') +
     '<button type="button" class="btn btn-secondary btn-block" onclick="doAdminLogout()">Keluar</button></div>';
 }
 async function saveSettingsPatch(patch) {
