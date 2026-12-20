@@ -292,3 +292,7 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Memakai BarcodeDetector bawaan Chrome Android (EAN-13/EAN-8/UPC/Code 128/Code 39/QR), tanpa library tambahan; syaratnya Chrome di HP + izin kamera diizinkan untuk situs tokoku
 - [x] Browser tanpa BarcodeDetector / izin kamera ditolak / bukan HTTPS: pesan jelas Bahasa Indonesia dan kasir tetap bisa dipakai manual (cari + ketuk barang) seperti sebelumnya
 - [x] Barcode tidak dikirim ke katalog warga; hanya Admin dan kasir yang menerimanya (harga modal tetap tidak pernah ke kasir/warga)
+
+## Ambil foto kamera di form barang Admin (2026-12-20)
+- [x] Form +Barang dan ubah barang Admin punya dua tombol foto: "Ambil foto" membuka kamera HP langsung untuk memotret barang, "Pilih dari galeri" membuka file picker seperti sebelumnya
+- [x] Keduanya masuk jalur yang sama: foto diperkecil otomatis, pratinjau langsung tampil, dan tersimpan saat menekan Simpan (termasuk mengganti foto barang yang sudah ada)
