@@ -248,6 +248,12 @@ function renderAuth(view) {
       '<p style="text-align:center"><button type="button" class="linklike" onclick="authView=\'login\';render()">Sudah terdaftar? Log In</button></p></div>';
   } else {
     html = '<div class="card"><h1>Log In Warga</h1><p class="muted">Masuk dengan nomor HP yang sudah terdaftar &amp; terverifikasi.</p>' +
+      // FITUR: Login sidik jari Warga — tombol tampil bila browser mendukung
+      // WebAuthn (passkey dicari di HP ini); form nomor HP tetap cadangan.
+      (passkeySupported()
+        ? '<button type="button" class="btn btn-primary btn-block" onclick="doWargaPasskeyLogin()">Masuk dengan sidik jari</button>' +
+          '<p class="muted" style="text-align:center">atau masuk pakai nomor HP</p>'
+        : '') +
       '<form onsubmit="doLogin(event)"><label>Nomor HP</label><input id="loginPhone" required inputmode="tel" placeholder="cth. 0812xxxxxxx">' +
       '<button type="submit" class="btn btn-block">Masuk</button></form>' +
       '<p style="text-align:center"><button type="button" class="linklike" onclick="authView=\'register\';render()">Belum terdaftar? Daftar di sini</button></p></div>';
@@ -325,6 +331,128 @@ async function removeProfilePhoto() {
 }
 
 function logout() { warga = null; cart = []; saveLocal(); authView = 'login'; wargaTab = 'belanja'; render(); toast('Kamu sudah keluar.'); }
+
+// FITUR: Login sidik jari Warga 2026-12-20 — passkey WebAuthn per warga.
+// Daftar sekali dari menu Akun setelah masuk pakai nomor HP; sesudah itu
+// masuk cukup sidik jari (discoverable credential di HP ini), tanpa isi
+// nomor. Login nomor HP tetap jadi cadangan. Status terdaftar datang dari
+// field passkeyEnabled pada respons /api/login.
+function passkeySupported() { return !!window.PublicKeyCredential; }
+function b64urlToBuf(s) {
+  var b64 = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  var bin = atob(b64);
+  var buf = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  return buf.buffer;
+}
+function bufToB64url(buf) {
+  var bytes = new Uint8Array(buf);
+  var bin = '';
+  for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function doWargaPasskeyLogin() {
+  var guidance = 'Sidik jari belum terdaftar di HP ini. Masuk pakai nomor HP dulu, lalu daftarkan di menu Akun.';
+  try {
+    var opts = await api('/warga/passkey/login/options', { method: 'POST', body: {} });
+    var cred = await navigator.credentials.get({
+      publicKey: {
+        challenge: b64urlToBuf(opts.challenge),
+        rpId: opts.rpId,
+        userVerification: opts.userVerification || 'required',
+        timeout: opts.timeout || 60000
+      }
+    });
+    if (!cred) { toast(guidance, false); return; }
+    var r = await api('/warga/passkey/login/verify', {
+      method: 'POST',
+      body: {
+        id: cred.id,
+        rawId: bufToB64url(cred.rawId),
+        type: cred.type,
+        response: {
+          clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+          authenticatorData: bufToB64url(cred.response.authenticatorData),
+          signature: bufToB64url(cred.response.signature),
+          userHandle: cred.response.userHandle ? bufToB64url(cred.response.userHandle) : null
+        }
+      }
+    });
+    if (!r.found || !r.warga) { toast(guidance, false); return; }
+    warga = r.warga; saveLocal();
+    if (isApproved(warga)) { toast('Selamat datang, ' + warga.name + '!'); wargaTab = 'belanja'; }
+    else if (isPending(warga)) toast('Pendaftaranmu masih menunggu verifikasi admin.');
+    else if (isRejected(warga)) toast('Pendaftaran ditolak: ' + rejectReason(warga), false);
+    render();
+  } catch (e) {
+    // Tidak ada passkey di HP / dibatalkan / credential tidak dikenal server
+    // -> arahkan masuk nomor HP dulu. Kunci rate-limit ditampilkan apa adanya.
+    if (e && /Terlalu banyak/.test(e.message || '')) toast(e.message, false);
+    else toast(guidance, false);
+  }
+}
+// Daftarkan sidik jari HP ini untuk akun warga yang sedang masuk.
+async function registerWargaPasskey() {
+  try {
+    var opts = await api('/warga/' + warga.id + '/passkey/register/options', { method: 'POST', body: {} });
+    var cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: b64urlToBuf(opts.challenge),
+        rp: opts.rp,
+        user: { id: b64urlToBuf(opts.user.id), name: opts.user.name, displayName: opts.user.displayName },
+        pubKeyCredParams: opts.pubKeyCredParams,
+        authenticatorSelection: opts.authenticatorSelection,
+        attestation: opts.attestation || 'none',
+        timeout: opts.timeout || 60000,
+        excludeCredentials: (opts.excludeCredentials || []).map(function (c) { return { type: 'public-key', id: b64urlToBuf(c.id) }; })
+      }
+    });
+    if (!cred) { toast('Pendaftaran sidik jari dibatalkan.', false); return; }
+    await api('/warga/' + warga.id + '/passkey/register/verify', {
+      method: 'POST',
+      body: {
+        id: cred.id,
+        rawId: bufToB64url(cred.rawId),
+        type: cred.type,
+        response: {
+          clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+          attestationObject: bufToB64url(cred.response.attestationObject)
+        }
+      }
+    });
+    warga.passkeyEnabled = true; saveLocal();
+    toast('Sidik jari terdaftar. Berikutnya masuk cukup sidik jari.');
+    render();
+  } catch (e) {
+    if (e && e.name === 'InvalidStateError') {
+      // HP ini sudah punya passkey untuk akun ini (excludeCredentials).
+      warga.passkeyEnabled = true; saveLocal();
+      toast('Sidik jari HP ini sudah terdaftar.');
+      render();
+    } else if (e && e.name === 'NotAllowedError') {
+      toast('Pendaftaran sidik jari dibatalkan.', false);
+    } else {
+      toast('Gagal mendaftarkan sidik jari: ' + ((e && e.message) || e), false);
+    }
+  }
+}
+function openWargaPasskeyRemove() {
+  openConfirmModal({
+    title: 'Hapus sidik jari?',
+    message: 'Setelah dihapus, masuk kembali memakai nomor HP. Sidik jari bisa didaftarkan lagi kapan pun dari menu Akun.',
+    confirmText: 'Ya, hapus sidik jari',
+    cancelText: 'Tidak jadi',
+    onConfirm: async function () {
+      try {
+        await api('/warga/' + warga.id + '/passkey/remove', { method: 'POST', body: {} });
+        warga.passkeyEnabled = false; saveLocal();
+        toast('Sidik jari dihapus.');
+        render();
+      } catch (e) { toast('Gagal menghapus sidik jari: ' + e.message, false); }
+    }
+  });
+}
 
 // FITUR: katalog Belanja + toko tutup + harga saldo
 function renderShop(view) {
@@ -661,6 +789,19 @@ function renderAccount(view) {
     '<div id="accountPhotoPreview" class="img-preview"></div>' +
     '<div class="row"><button type="button" class="btn btn-small" onclick="saveProfilePhoto()">Simpan foto profil</button>' +
     (warga.photo ? '<button type="button" class="btn btn-secondary btn-small" onclick="removeProfilePhoto()">Hapus foto</button>' : '') + '</div>' +
+    // FITUR: Login sidik jari Warga — status + daftar/hapus passkey HP ini.
+    // Daftar hanya bisa dari sini (sudah masuk nomor HP); sesudah terdaftar
+    // masuk cukup sidik jari, nomor HP tetap jadi cadangan.
+    '<p>Sidik jari: <b>' + (warga.passkeyEnabled ? 'Terdaftar' : 'Belum terdaftar') + '</b></p>' +
+    (passkeySupported()
+      ? '<p class="muted">' + (warga.passkeyEnabled
+          ? 'Masuk bisa cukup pakai sidik jari HP ini, tanpa isi nomor HP. Nomor HP tetap bisa dipakai sebagai cadangan.'
+          : 'Daftarkan sidik jari HP ini supaya berikutnya masuk cukup sidik jari, tanpa isi nomor HP.') + '</p>' +
+        '<button type="button" class="btn btn-secondary btn-block" onclick="registerWargaPasskey()">Daftarkan sidik jari</button>' +
+        (warga.passkeyEnabled
+          ? '<button type="button" class="btn btn-secondary btn-block" onclick="openWargaPasskeyRemove()">Hapus sidik jari</button>'
+          : '')
+      : '<p class="muted">Browser ini tidak mendukung sidik jari</p>') +
     '<button type="button" class="btn btn-secondary btn-block" onclick="logout()">Log Out</button></div>';
 }
 
