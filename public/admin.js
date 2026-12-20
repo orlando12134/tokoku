@@ -1016,10 +1016,16 @@ async function renderAdminOrders(view) {
       // tampilkan label kapital (sebelumnya tombol Ubah status selalu ditolak server).
       var rawStatus = orderStatusRaw(o.status);
       var status = orderStatusLabel(rawStatus);
-      var next = rawStatus === 'baru' ? { send: 'diproses', label: 'Diproses' } : (rawStatus === 'diproses' ? { send: 'selesai', label: 'Selesai' } : null);
+      // FITUR: Status "Sedang diantar" — hanya pesanan antar ke rumah:
+      // Baru -> Diproses -> Sedang diantar -> Selesai. Ambil di toko
+      // tetap Diproses -> Selesai tanpa tombol diantar.
+      var next = rawStatus === 'baru' ? { send: 'diproses', label: 'Diproses' }
+        : (rawStatus === 'diproses'
+          ? (o.method === 'antar' ? { send: 'diantar', label: 'Sedang diantar' } : { send: 'selesai', label: 'Selesai' })
+          : (rawStatus === 'diantar' ? { send: 'selesai', label: 'Selesai' } : null));
       // FITUR: Gambar barang di pesanan — dari snapshot di data pesanan
       // (orderItemsHtml), tetap tampil walau barang diubah/dihapus admin.
-      return '<div class="card"><div class="row-between"><b>Pesanan #' + esc(o.id) + '</b><span class="status-pill status-' + esc(status) + '">' + esc(status) + '</span></div>' +
+      return '<div class="card"><div class="row-between"><b>Pesanan #' + esc(o.id) + '</b><span class="status-pill status-' + esc(rawStatus) + '">' + esc(status) + '</span></div>' +
         '<p class="muted">' + fmtDate(o.createdAt || o.date) + ' · ' + esc(o.method === 'antar' ? 'Diantar' : 'Ambil') + ' · ' + esc(o.slot || '') + ' · ' + esc(o.payment === 'saldo' ? 'Saldo' : 'Tunai') + '</p>' +
         orderItemsHtml(o.items) + '<p><b>Total: ' + fmtRp(o.total) + '</b>' + (o.note ? '<br><span class="muted">Catatan: ' + esc(o.note) + '</span>' : '') + '</p>' +
         '<div class="row">' + (next ? '<button type="button" class="btn btn-small" onclick="setOrderStatus(' + o.id + ',\'' + next.send + '\')">Ubah ke ' + next.label + '</button>' : '') +
@@ -1028,7 +1034,7 @@ async function renderAdminOrders(view) {
 }
 function applyOrderFilter() { adminOrderFilter = { date: ($('ordDate') || {}).value || '', slot: ($('ordSlot') || {}).value || '' }; render(); }
 async function setOrderStatus(id, status) {
-  try { await api('/orders/' + id + '/status', { method: 'POST', body: { status: status } }); toast('Status pesanan diubah ke ' + status + '.'); render(); }
+  try { await api('/orders/' + id + '/status', { method: 'POST', body: { status: status } }); toast('Status pesanan diubah ke ' + orderStatusLabel(status) + '.'); render(); }
   catch (err) { toast('Gagal mengubah status: ' + err.message, false); }
 }
 

@@ -753,11 +753,12 @@ async function renderWargaOrders(view) {
     var status = orderStatusLabel(rawStatus);
     // FITUR: Gambar barang di pesanan — dari snapshot di data pesanan
     // (orderItemsHtml), tetap tampil walau barang diubah/dihapus admin.
-    html += '<div class="card"><div class="row-between"><b>Pesanan #' + esc(o.id) + '</b><span class="status-pill status-' + esc(status) + '">' + esc(status) + '</span></div>' +
+    html += '<div class="card"><div class="row-between"><b>Pesanan #' + esc(o.id) + '</b><span class="status-pill status-' + esc(rawStatus) + '">' + esc(status) + '</span></div>' +
       '<p class="muted">' + fmtDate(o.createdAt || o.date) + ' · ' + esc(o.method === 'antar' ? 'Diantar' : 'Ambil di toko') + ' · ' + esc(o.slot || '') + ' · ' + esc(o.payment === 'saldo' ? 'Saldo' : 'Tunai') + '</p>' +
       orderItemsHtml(o.items) + '<p><b>Total: ' + fmtRp(o.total) + '</b></p>' +
       (rawStatus === 'baru' ? '<button type="button" class="btn btn-danger btn-small" onclick="cancelOrder(' + o.id + ')">Batalkan pesanan</button>' : '') +
-      (rawStatus === 'diproses' ? '<p class="muted">Pesanan sedang diproses, tidak bisa dibatalkan.</p>' : '') + '</div>';
+      (rawStatus === 'diproses' ? '<p class="muted">Pesanan sedang diproses, tidak bisa dibatalkan.</p>' : '') +
+      (rawStatus === 'diantar' ? '<p class="muted">Pesanan sedang diantar ke rumah.</p>' : '') + '</div>';
   });
   view.innerHTML = html;
 }

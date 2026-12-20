@@ -208,7 +208,7 @@ small, .muted { color: var(--muted); }
 .list-item:first-child { border-top: 0; }
 .linklike { background: none; border: 0; color: var(--green-dark); font-weight: 700; padding: 0; text-decoration: underline; }
 .status-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #e5e7eb; font-size: 12px; font-weight: 700; }
-.status-Baru { background: #fef3c7; } .status-Diproses { background: #dbeafe; } .status-Selesai { background: #dcfce7; } .status-Dibatalkan { background: #fee2e2; }
+.status-Baru, .status-baru { background: #fef3c7; } .status-Diproses, .status-diproses { background: #dbeafe; } .status-diantar { background: #ffedd5; color: #9a3412; } .status-Selesai, .status-selesai { background: #dcfce7; } .status-Dibatalkan, .status-dibatalkan { background: #fee2e2; }
 @media (min-width: 480px) { .modal-overlay { align-items: center; } .modal { border-radius: 16px; } }
 .err { color: var(--red); font-weight: 600; }
 

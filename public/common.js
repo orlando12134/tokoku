@@ -35,9 +35,10 @@ function $(id) { return document.getElementById(id); }
 function isStoreOpen() { return settings.storeOpen === 1 || settings.storeOpen === true || settings.storeOpen === '1'; }
 // FITUR: daftar barang pesanan disimpan sebagai JSON string di SQLite —
 // API mengembalikan apa adanya, jadi parse dulu sebelum dipakai.
-// FITUR: status pesanan di server lowercase ('baru','diproses','selesai','dibatalkan');
-// tampilkan dengan huruf kapital di UI.
-var ORDER_STATUS_LABEL = { baru: 'Baru', diproses: 'Diproses', selesai: 'Selesai', dibatalkan: 'Dibatalkan' };
+// FITUR: status pesanan di server lowercase
+// ('baru','diproses','diantar','selesai','dibatalkan');
+// tampilkan labelnya di UI. "diantar" hanya untuk antar ke rumah.
+var ORDER_STATUS_LABEL = { baru: 'Baru', diproses: 'Diproses', diantar: 'Sedang diantar', selesai: 'Selesai', dibatalkan: 'Dibatalkan' };
 function orderStatusLabel(s) { return ORDER_STATUS_LABEL[String(s || '').toLowerCase()] || String(s || ''); }
 function orderStatusRaw(s) { return String(s || 'baru').toLowerCase(); }
 function parseItems(o) {
