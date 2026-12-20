@@ -274,3 +274,16 @@ small, .muted { color: var(--muted); }
 .kasir-tab.active { background: var(--green); border-color: var(--green); color: #fff; }
 .kasir-view .kasir-tab.active { background: #b45309; border-color: #b45309; }
 .kasir-tab-badge { display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--red); color: #fff; font-size: 12px; line-height: 18px; text-align: center; vertical-align: 1px; }
+
+/* FITUR: Stok menipis bisa diklik 2026-12-21 — kartu statistik Beranda
+   Admin yang bisa diklik (petunjuk "Lihat barangnya ›") dan daftar
+   barang stok menipis: foto kecil + nama + sisa stok, tiap baris
+   tombol penuh yang membuka form ubah barang itu. */
+.stat-card { width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.stat-card-hint { color: var(--green-dark); font-weight: 700; font-size: 13px; }
+.low-stock-item { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.low-stock-thumb { width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex: none; background: #f3f4f6; }
+.low-stock-thumb-empty { display: inline-flex; align-items: center; justify-content: center; background: #dcfce7; color: var(--green-dark); font-weight: 800; font-size: 20px; }
+.low-stock-info { flex: 1; min-width: 0; overflow-wrap: break-word; }
+.low-stock-stock { color: var(--red); font-weight: 800; }
+.low-stock-chevron { flex: none; font-size: 24px; line-height: 1; color: var(--muted); }

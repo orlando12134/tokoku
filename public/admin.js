@@ -42,6 +42,13 @@ var productEditId = null;
 // bukan seluruh tab, sehingga fokus dan posisi kursor tetap di kotak cari.
 var adminProductSearch = '';
 
+// FITUR: Stok menipis bisa diklik 2026-12-21 — kartu "Stok menipis"
+// di Beranda Admin membuka daftar barangnya (sub-tampilan Beranda,
+// bukan tab baru). State ini dipertahankan saat polling/render ulang
+// supaya daftar tidak tertutup sendiri; pindah tab lewat nav bawah
+// (setTab) mengembalikannya ke Beranda biasa.
+var adminShowLowStock = false;
+
 // PERBAIKAN draft form barang (2026-12-20): isian +Barang/ubah barang dan
 // foto hasil downscale disimpan ke localStorage setiap berubah, sebelum
 // membuka kamera/galeri, dan setelah foto selesai diproses. Bila halaman
@@ -469,6 +476,7 @@ function setTab(t) {
   for (var i = 0; i < ADMIN_TABS.length; i++) if (ADMIN_TABS[i][0] === t) valid = true;
   if (!valid) return;
   adminTab = t;
+  adminShowLowStock = false; // FITUR: Stok menipis — nav bawah selalu ke tampilan utama tab
   try { sessionStorage.setItem(ADMIN_TAB_KEY, t); } catch (e) { /* abaikan */ }
   render();
 }
@@ -561,10 +569,14 @@ async function pollLive() {
     if (un !== lastLive.unread) { unreadAdminTotal = un; lastLive.unread = un; renderNav(); }
     if (adminTab === 'beranda') {
       // FITUR: Performa — pesanan + top-up + warga paralel (sebelumnya berurutan).
+      // FITUR: Stok menipis bisa diklik — produk ikut dimuat ulang supaya
+      // jumlah + daftar stok menipis di Beranda terbarui tanpa refresh
+      // (sebelumnya productsKey() di kunci memakai data produk lama).
       var homeData = await Promise.all([
         loadOrderList('/orders', ''),
         api('/topup/pending').catch(function () { return []; }),
-        loadWargaList()
+        loadWargaList(),
+        loadProducts()
       ]);
       var orders = homeData[0] || [];
       var topups = homeData[1] || [];
@@ -642,6 +654,49 @@ function renderNav() {
   }).join('');
 }
 
+// FITUR: Stok menipis bisa diklik 2026-12-21 — ambang menurut pemilik:
+// sisa 0 sampai 1 saja (stok ≤ 1, termasuk barang tersembunyi;
+// menggantikan ambang lama ≤ 5 pada kartu Beranda),
+// urut stok paling sedikit lalu nama. Data dari products yang sudah
+// dimuat klien (endpoint Admin products lite), tanpa endpoint baru.
+function lowStockProducts() {
+  return products.filter(function (p) { return Number(p.stock || 0) <= 1; })
+    .sort(function (a, b) {
+      var d = Number(a.stock || 0) - Number(b.stock || 0);
+      if (d) return d;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+}
+function openLowStock() { adminShowLowStock = true; render(); }
+function closeLowStock() { adminShowLowStock = false; render(); }
+// Klik barang di daftar stok menipis -> tab Barang dengan form ubah
+// barang itu terisi (mekanisme draft/ubah yang sudah ada lewat
+// editProduct), supaya stok langsung bisa ditambah lalu Simpan.
+function editLowStockProduct(id) {
+  adminShowLowStock = false;
+  adminTab = 'barang';
+  try { sessionStorage.setItem(ADMIN_TAB_KEY, 'barang'); } catch (e) { /* abaikan */ }
+  editProduct(id);
+}
+function lowStockListHtml(list) {
+  if (!list.length) {
+    return '<div class="card"><p>Tidak ada barang yang stoknya menipis.</p></div>';
+  }
+  return list.map(function (p) {
+    var img = photoSrc(p.imageHash, p.image);
+    var hidden = (p.visible === 0 || p.visible === false);
+    return '<button type="button" class="card low-stock-item" onclick="editLowStockProduct(' + p.id + ')">' +
+      (img
+        ? '<img class="low-stock-thumb" src="' + esc(img) + '" alt="" loading="lazy">'
+        : '<span class="low-stock-thumb low-stock-thumb-empty">' + esc(String(p.name || '?').trim().charAt(0).toUpperCase() || '?') + '</span>') +
+      '<span class="low-stock-info"><b>' + esc(p.name) + '</b>' +
+      (hidden ? ' <span class="status-pill">Disembunyikan</span>' : '') +
+      '<br><span class="low-stock-stock">Sisa ' + esc(p.stock) + '</span>' +
+      (p.category ? ' <span class="muted">· ' + esc(p.category) + '</span>' : '') +
+      '</span><span class="low-stock-chevron" aria-hidden="true">›</span></button>';
+  }).join('');
+}
+
 // FITUR: Beranda admin — antrean, ongkir, gratis ongkir saldo, toko buka/tutup
 async function renderAdminHome(view) {
   var orders = [], topups = [], wargaList = [];
@@ -665,13 +720,28 @@ async function renderAdminHome(view) {
   lastLive.home = JSON.stringify([ordersKey(orders), topupsKey(topups), wargaKey(wargaList), productsKey(), settings]);
   var newOrders = orders.filter(function (o) { return orderStatusRaw(o.status) === 'baru'; }).length;
   var pendingWarga = wargaList.filter(function (w) { return isPending(w); }).length;
-  var lowStock = products.filter(function (p) { return Number(p.stock || 0) <= 5; }).length;
+  var lowStockList = lowStockProducts();
+  var lowStock = lowStockList.length;
+  // FITUR: Stok menipis bisa diklik — sub-tampilan daftar barang stok
+  // menipis di Beranda; tombol kembali yang jelas di atas (dan bawah
+  // bila daftarnya panjang). Polling membangun ulang tampilan ini
+  // selama adminShowLowStock aktif, jadi isinya selalu terbaru.
+  if (adminShowLowStock) {
+    view.innerHTML = '<button type="button" class="btn btn-secondary btn-small" onclick="closeLowStock()">← Kembali ke Beranda</button>' +
+      '<h1>Stok Menipis</h1>' +
+      '<p class="muted">' + lowStock + ' barang dengan stok ≤ 1. Ketuk barang untuk mengubah stoknya.</p>' +
+      lowStockListHtml(lowStockList) +
+      (lowStockList.length > 6
+        ? '<button type="button" class="btn btn-secondary btn-block" onclick="closeLowStock()">← Kembali ke Beranda</button>'
+        : '');
+    return;
+  }
   view.innerHTML = '<h1>Beranda Admin</h1>' +
     '<div class="grid-2">' +
     '<div class="card"><b style="font-size:24px">' + newOrders + '</b><br>Pesanan baru</div>' +
     '<div class="card"><b style="font-size:24px">' + topups.length + '</b><br>Top-up menunggu</div>' +
     '<div class="card"><b style="font-size:24px">' + pendingWarga + '</b><br>Verifikasi menunggu</div>' +
-    '<div class="card"><b style="font-size:24px">' + lowStock + '</b><br>Stok menipis (≤ 5)</div></div>' +
+    '<button type="button" class="card stat-card" onclick="openLowStock()"><b style="font-size:24px">' + lowStock + '</b><br>Stok menipis (≤ 1)<br><span class="stat-card-hint">Lihat barangnya ›</span></button></div>' +
     '<div class="card"><h2>Ongkir antar ke rumah</h2>' +
     '<label>Nominal ongkir (Rp)</label><input id="feeInput" type="number" min="0" step="500" value="' + Number(settings.deliveryFee || 0) + '">' +
     '<button type="button" class="btn btn-block" onclick="saveDeliveryFee()">Simpan ongkir</button>' +
