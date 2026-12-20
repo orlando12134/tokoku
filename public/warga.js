@@ -28,6 +28,11 @@ var detailQty = 1;
 // ('Semua' = semua barang); dipertahankan saat etalase diperbarui polling
 // maupun saat buka/tutup detail produk; keranjang tidak terpengaruh.
 var shopCategory = 'Semua';
+// FITUR: Pencarian barang warga 2026-12-20 — kata pencarian Belanja
+// disimpan di state (bukan hanya di DOM) supaya render ulang/polling tidak
+// mengosongkannya. Mengetik hanya memperbarui daftar + jumlah hasil, bukan
+// seluruh tab, sehingga fokus dan posisi kursor tetap di kotak cari.
+var wargaProductSearch = '';
 // FITUR: Foto profil warga — foto yang dipilih saat daftar / di Akun,
 // dikirim sebagai snapshot data URL (seperti foto barang/chat).
 var pendingRegPhoto = null;
@@ -455,34 +460,31 @@ function openWargaPasskeyRemove() {
 }
 
 // FITUR: katalog Belanja + toko tutup + harga saldo
-function renderShop(view) {
-  if (!isStoreOpen()) {
-    view.innerHTML = '<div class="shop-wrap"><div class="card"><h1>Maaf, tokoku sedang tutup</h1><p>Toko sedang tutup. Etalase dan pemesanan tidak tersedia saat ini. Silakan kembali lagi saat toko buka.</p></div></div>';
-    return;
-  }
+// FITUR: Pencarian barang warga — saring etalase yang sudah dimuat di
+// klien berdasarkan nama atau kategori (sebagian kata, beberapa kata,
+// tidak peka huruf besar/kecil), bekerja bersama chip kategori terpilih
+// (hasil harus cocok pencarian DAN kategori). Hanya barang tampil yang
+// disaring — barang tersembunyi tidak pernah muncul. Barcode memang
+// tidak ada di payload warga dan tidak ditambahkan untuk pencarian ini.
+function shopCategoryOf(p) { return (p.category || '').trim() || 'Lainnya'; }
+function filteredShopProducts() {
   var all = visibleProducts();
-  // FITUR: Menu kategori di Belanja warga (2026-11-08) — chip per kategori
-  // dari barang yang tampil + jumlah barangnya. Daftar diambil otomatis
-  // dari data (kategori baru muncul sendiri, kategori yang barangnya sudah
-  // tidak ada hilang sendiri); barang tanpa kategori masuk "Lainnya".
-  // Hanya barang yang tampil yang dihitung — barang tersembunyi tidak
-  // memunculkan kategori.
-  var counts = {};
-  var cats = [];
-  all.forEach(function (p) {
-    var c = (p.category || '').trim() || 'Lainnya';
-    if (counts[c] == null) { counts[c] = 0; cats.push(c); }
-    counts[c]++;
+  var list = shopCategory === 'Semua' ? all : all.filter(function (p) { return shopCategoryOf(p) === shopCategory; });
+  var query = String(wargaProductSearch || '').trim().toLowerCase();
+  if (!query) return list;
+  var terms = query.split(/\s+/);
+  return list.filter(function (p) {
+    var haystack = [p.name || '', shopCategoryOf(p)].join(' ').toLowerCase();
+    return terms.every(function (term) { return haystack.indexOf(term) !== -1; });
   });
-  // Bila kategori yang dipilih sudah tidak ada barangnya (mis. Admin
-  // menyembunyikan semuanya), kembali ke "Semua" supaya grid tidak kosong.
-  if (shopCategory !== 'Semua' && counts[shopCategory] == null) shopCategory = 'Semua';
-  var list = shopCategory === 'Semua' ? all : all.filter(function (p) { return ((p.category || '').trim() || 'Lainnya') === shopCategory; });
-  var chips = '<div class="cat-row">' +
-    '<button type="button" class="cat-chip' + (shopCategory === 'Semua' ? ' active' : '') + '" onclick="setShopCategory(\'Semua\')">Semua (' + all.length + ')</button>' +
-    cats.map(function (c) {
-      return '<button type="button" class="cat-chip' + (shopCategory === c ? ' active' : '') + '" onclick="setShopCategory(' + jsQuote(c) + ')">' + esc(c) + ' (' + counts[c] + ')</button>';
-    }).join('') + '</div>';
+}
+function shopListHtml() {
+  var list = filteredShopProducts();
+  if (!list.length) {
+    return '<div class="card"><p>' + (String(wargaProductSearch || '').trim()
+      ? 'Tidak ada barang yang cocok.'
+      : 'Tidak ada barang di kategori ini.') + '</p></div>';
+  }
   var cards = list.map(function (p) {
     var inCart = cart.find(function (c) { return String(c.productId) === String(p.id); });
     var qty = inCart ? inCart.qty : 0;
@@ -501,8 +503,81 @@ function renderShop(view) {
       '<button type="button" onclick="changeQty(' + JSON.stringify(p.id) + ',1)" aria-label="Tambah">+</button>' +
       '<button type="button" class="btn btn-small" style="margin-left:auto" onclick="changeQty(' + JSON.stringify(p.id) + ',1)">+ Keranjang</button></div></div>';
   }).join('');
-  view.innerHTML = '<div class="shop-wrap"><h1>Belanja</h1>' + chips +
-    (list.length ? '<div class="product-grid">' + cards + '</div>' : '<div class="card"><p>Tidak ada barang di kategori ini.</p></div>') + '</div>';
+  return '<div class="product-grid">' + cards + '</div>';
+}
+function updateShopList() {
+  var list = $('shopList');
+  if (list) list.innerHTML = shopListHtml();
+  var count = $('shopSearchCount');
+  if (count) count.textContent = filteredShopProducts().length + ' barang';
+  var clear = $('wargaProductSearchClear');
+  if (clear) clear.hidden = !wargaProductSearch;
+}
+function wargaProductSearchInput(el) {
+  wargaProductSearch = el.value;
+  updateShopList();
+}
+function clearWargaProductSearch() {
+  wargaProductSearch = '';
+  var input = $('wargaProductSearch');
+  if (input) {
+    input.value = '';
+    input.focus();
+  }
+  updateShopList();
+}
+function renderShop(view) {
+  if (!isStoreOpen()) {
+    view.innerHTML = '<div class="shop-wrap"><div class="card"><h1>Maaf, tokoku sedang tutup</h1><p>Toko sedang tutup. Etalase dan pemesanan tidak tersedia saat ini. Silakan kembali lagi saat toko buka.</p></div></div>';
+    return;
+  }
+  // FITUR: Pencarian barang warga — render ulang penuh (polling data
+  // berubah / ganti kategori / tambah keranjang) tidak boleh merebut
+  // fokus dari kotak cari yang sedang diketik: catat fokus + posisi
+  // kursor sebelum innerHTML diganti, pulihkan sesudahnya.
+  var active = document.activeElement;
+  var searchFocus = null;
+  if (active && active.id === 'wargaProductSearch') {
+    searchFocus = { start: active.selectionStart, end: active.selectionEnd };
+  }
+  var all = visibleProducts();
+  // FITUR: Menu kategori di Belanja warga (2026-11-08) — chip per kategori
+  // dari barang yang tampil + jumlah barangnya. Daftar diambil otomatis
+  // dari data (kategori baru muncul sendiri, kategori yang barangnya sudah
+  // tidak ada hilang sendiri); barang tanpa kategori masuk "Lainnya".
+  // Hanya barang yang tampil yang dihitung — barang tersembunyi tidak
+  // memunculkan kategori.
+  var counts = {};
+  var cats = [];
+  all.forEach(function (p) {
+    var c = shopCategoryOf(p);
+    if (counts[c] == null) { counts[c] = 0; cats.push(c); }
+    counts[c]++;
+  });
+  // Bila kategori yang dipilih sudah tidak ada barangnya (mis. Admin
+  // menyembunyikan semuanya), kembali ke "Semua" supaya grid tidak kosong.
+  if (shopCategory !== 'Semua' && counts[shopCategory] == null) shopCategory = 'Semua';
+  var chips = '<div class="cat-row">' +
+    '<button type="button" class="cat-chip' + (shopCategory === 'Semua' ? ' active' : '') + '" onclick="setShopCategory(\'Semua\')">Semua (' + all.length + ')</button>' +
+    cats.map(function (c) {
+      return '<button type="button" class="cat-chip' + (shopCategory === c ? ' active' : '') + '" onclick="setShopCategory(' + jsQuote(c) + ')">' + esc(c) + ' (' + counts[c] + ')</button>';
+    }).join('') + '</div>';
+  // FITUR: Pencarian barang warga — kotak cari di atas chip kategori,
+  // jumlah hasil di bawah chip; nilai input dipulihkan dari state.
+  view.innerHTML = '<div class="shop-wrap"><h1>Belanja</h1>' +
+    '<div class="product-search-row shop-search-row">' +
+    '<input id="wargaProductSearch" type="search" placeholder="Cari barang…" value="' + esc(wargaProductSearch) + '" oninput="wargaProductSearchInput(this)" autocomplete="off">' +
+    '<button id="wargaProductSearchClear" type="button" class="btn btn-secondary product-search-clear" aria-label="Hapus pencarian" title="Hapus pencarian" onclick="clearWargaProductSearch()"' + (wargaProductSearch ? '' : ' hidden') + '>×</button>' +
+    '</div>' + chips +
+    '<p id="shopSearchCount" class="muted product-search-count shop-search-count">' + filteredShopProducts().length + ' barang</p>' +
+    '<div id="shopList">' + shopListHtml() + '</div></div>';
+  if (searchFocus) {
+    var input = $('wargaProductSearch');
+    if (input) {
+      input.focus();
+      try { input.setSelectionRange(searchFocus.start, searchFocus.end); } catch (e) {}
+    }
+  }
 }
 // FITUR: Menu kategori — pilih kategori lalu gambar ulang etalase.
 // Keranjang tidak disentuh; pilihan tersimpan di shopCategory sehingga

@@ -257,3 +257,9 @@ small, .muted { color: var(--muted); }
 .product-search-row input { flex: 1; min-width: 0; }
 .product-search-clear { flex: none; width: 48px; padding-left: 0; padding-right: 0; font-size: 22px; line-height: 1; }
 .product-search-count { margin: 8px 0 0; }
+
+/* FITUR: Pencarian barang warga 2026-12-20 — kotak cari di atas chip
+   kategori menu Belanja; memakai .product-search-row yang sama dengan
+   Admin, hanya jaraknya disesuaikan dengan etalase. */
+.shop-search-row { margin-bottom: 6px; }
+.shop-search-count { margin: 0 0 10px; }
