@@ -283,3 +283,12 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Menonaktifkan login kasir dari Admin mencabut semua sesi kasir + menghapus sidik jari kasir; pegawai langsung tidak bisa masuk sampai PIN diatur lagi
 - [x] Kegagalan login PIN/sidik jari kasir masuk kunci 15 menit (5x gagal, per IP; terpisah dari kunci login Admin/warga); sesi kasir berlaku 30 hari
 - [x] Tab Kasir di Admin tetap ada untuk pemilik, tidak berubah
+
+## Scan barcode kasir (2026-12-20)
+- [x] Tiap barang bisa punya barcode kemasan (opsional): diisi sekali di form +Barang/ubah barang Admin, ketik manual atau tekan tombol "Scan" di samping field Barcode untuk memindai kemasannya dengan kamera; daftar barang Admin menampilkan barcode bila sudah diisi
+- [x] Barcode harus unik antar barang — barcode yang sudah dipakai barang lain ditolak dengan pesan menyebut nama barang pemiliknya; barcode kosong boleh banyak
+- [x] Tombol "Scan barang" di aplikasi Kasir (/kasir) dan tab Kasir Admin: kamera terbuka dengan bingkai panduan, barang yang terbaca langsung masuk keranjang (+1, stok dihormati, getar + nama barang tampil), kamera tetap terbuka untuk barang berikutnya dengan jeda anti-dobel ~1,2 detik untuk barcode yang sama; barang tersembunyi tetap bisa di-scan/dijual di kasir
+- [x] Barcode tidak dikenal menampilkan pesan "Barcode tidak dikenal: <kode>" dan kamera tetap terbuka; stok habis menampilkan pesan dan tidak menambah keranjang; tombol Tutup mematikan kamera sepenuhnya
+- [x] Memakai BarcodeDetector bawaan Chrome Android (EAN-13/EAN-8/UPC/Code 128/Code 39/QR), tanpa library tambahan; syaratnya Chrome di HP + izin kamera diizinkan untuk situs tokoku
+- [x] Browser tanpa BarcodeDetector / izin kamera ditolak / bukan HTTPS: pesan jelas Bahasa Indonesia dan kasir tetap bisa dipakai manual (cari + ketuk barang) seperti sebelumnya
+- [x] Barcode tidak dikirim ke katalog warga; hanya Admin dan kasir yang menerimanya (harga modal tetap tidak pernah ke kasir/warga)

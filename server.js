@@ -631,7 +631,37 @@ function adminProduct(p, lite) {
   if (!p) return p;
   const out = publicProduct(p, lite);
   out.costPrice = (p.cost_price === undefined ? null : p.cost_price);
+  // FITUR: Scan barcode kasir 2026-12-20 — barcode hanya untuk Admin
+  // (form barang + daftar barang) dan kasir (lookup scan). Katalog warga
+  // (publicProduct) TIDAK menyertakannya, sama seperti harga modal.
+  out.barcode = (p.barcode === undefined ? null : p.barcode);
   return out;
+}
+// FITUR: Scan barcode kasir 2026-12-20 — produk untuk grid kasir
+// (/api/kasir/products/lite): serializer publik lite + barcode supaya
+// hasil scan kamera bisa dicocokkan lokal di klien. Harga modal tetap
+// TIDAK pernah ikut ke sesi kasir.
+function kasirProduct(p) {
+  if (!p) return p;
+  const out = publicProduct(p, true);
+  out.barcode = (p.barcode === undefined ? null : p.barcode);
+  return out;
+}
+// FITUR: Scan barcode kasir 2026-12-20 — barcode opsional per barang,
+// unik antar barang (satu kemasan = satu barang) supaya scan di kasir
+// tidak ambigu. Kosong/null = belum ada barcode (boleh banyak).
+// normalizeBarcode: undefined = field tidak dikirim (PUT: tetap),
+// null/kosong/spasi = dikosongkan, selain itu teks ter-trim.
+function normalizeBarcode(v) {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  const s = String(v).trim();
+  return s ? s : null;
+}
+async function barcodeOwner(barcode, exceptId) {
+  if (!barcode) return null;
+  return qOne('SELECT id, name FROM products WHERE barcode = ? AND id != ?',
+    [barcode, Number(exceptId) || 0]);
 }
 // FITUR: Skala 2026-11-14 — simpan gambar sekali per hash ke tabel images
 // (INSERT OR IGNORE, idempotent). Dipanggil di setiap endpoint tulis yang
@@ -902,6 +932,14 @@ async function initDb() {
   try {
     await client.execute('ALTER TABLE products ADD COLUMN cost_price INTEGER NULL');
   } catch { /* kolom cost_price sudah ada */ }
+
+  // FITUR: Scan barcode kasir 2026-12-20 — migrasi AMAN: kolom barcode
+  // kemasan products.barcode (TEXT nullable) hanya bila belum ada.
+  // Barang lama tetap utuh dengan barcode = NULL (belum bisa di-scan
+  // sampai Admin mengisi/men-scan barcode-nya sekali di form barang).
+  try {
+    await client.execute('ALTER TABLE products ADD COLUMN barcode TEXT NULL');
+  } catch { /* kolom barcode sudah ada */ }
 
   // FITUR: Skala 2026-11-14 — backfill tabel images dari gambar yang sudah
   // ada (produk, foto warga, pesan chat, bukti top-up, snapshot pesanan).
@@ -1346,11 +1384,12 @@ async function handleApi(req, res, pathname, query) {
     return sendJson(res, 200, { ok: true });
   }
   // Daftar barang grid kasir: termasuk barang tersembunyi (boleh dijual
-  // di toko fisik), serializer publik — harga modal TIDAK pernah ikut.
+  // di toko fisik), serializer kasir — barcode ikut (lookup scan lokal),
+  // harga modal TIDAK pernah ikut.
   if (pathname === '/api/kasir/products/lite' && req.method === 'GET') {
     if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
     const rows = await q('SELECT * FROM products ORDER BY name COLLATE NOCASE ASC');
-    return sendJson(res, 200, rows.map(function (p) { return publicProduct(p, true); }));
+    return sendJson(res, 200, rows.map(function (p) { return kasirProduct(p); }));
   }
   // Warga terverifikasi untuk pemilih pembayaran saldo: hanya field yang
   // dibutuhkan kasir (id, nama, saldo, hash foto).
@@ -1528,15 +1567,23 @@ async function handleApi(req, res, pathname, query) {
       costPrice = toInt(b.costPrice);
       if (costPrice === null || costPrice < 0) return sendError(res, 400, 'Harga modal tidak valid');
     }
+    // FITUR: Scan barcode kasir — barcode opsional; bila diisi harus
+    // unik antar barang supaya scan kasir tidak ambigu.
+    const barcode = normalizeBarcode(b.barcode) || null;
+    if (barcode) {
+      const owner = await barcodeOwner(barcode, 0);
+      if (owner) return sendError(res, 400, 'Barcode sudah dipakai barang "' + owner.name + '". Satu barcode hanya untuk satu barang.');
+    }
     const info = await run(
-      'INSERT INTO products (name, price, specialPrice, stock, category, image, visible, cost_price) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO products (name, price, specialPrice, stock, category, image, visible, cost_price, barcode) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         String(b.name).trim(), toInt(b.price), special, stock,
         b.category ? String(b.category) : '',
         b.image ? String(b.image) : null,
         b.visible === undefined ? 1 : (b.visible ? 1 : 0),
         costPrice,
+        barcode,
       ]
     );
     const row = await qOne('SELECT * FROM products WHERE id = ?', [numId(info.lastInsertRowid)]);
@@ -1572,14 +1619,24 @@ async function handleApi(req, res, pathname, query) {
         return sendError(res, 400, 'Harga modal tidak valid');
       }
     }
+    // FITUR: Scan barcode kasir — barcode: tidak dikirim = tetap;
+    // null/kosong = dikosongkan; selain itu harus unik antar barang
+    // (barang ini sendiri dikecualikan).
+    let barcode = normalizeBarcode(b.barcode);
+    if (barcode === undefined) barcode = (existing.barcode === undefined ? null : existing.barcode);
+    if (barcode) {
+      const owner = await barcodeOwner(barcode, id);
+      if (owner) return sendError(res, 400, 'Barcode sudah dipakai barang "' + owner.name + '". Satu barcode hanya untuk satu barang.');
+    }
     await run(
-      'UPDATE products SET name=?, price=?, specialPrice=?, stock=?, category=?, image=?, visible=?, cost_price=? WHERE id=?',
+      'UPDATE products SET name=?, price=?, specialPrice=?, stock=?, category=?, image=?, visible=?, cost_price=?, barcode=? WHERE id=?',
       [
         name, price, special, stock,
         b.category !== undefined ? String(b.category) : existing.category,
         b.image !== undefined ? (b.image ? String(b.image) : null) : existing.image,
         b.visible !== undefined ? (b.visible ? 1 : 0) : existing.visible,
         costPrice,
+        barcode,
         id,
       ]
     );
