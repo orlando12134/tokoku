@@ -31,6 +31,10 @@ var kasirDate = '';          // tanggal riwayat kasir
 var kasirSales = null;       // { date, sales, totals } dari server
 var kasirLastSale = null;    // penjualan terakhir selesai (tombol struk)
 var kasirBusy = false;       // cegah klik ganda saat menyimpan penjualan
+// FITUR: Tab kasir 2026-12-20 — kasir dipisah jadi tab (Barang /
+// Keranjang / Riwayat / Sidik jari) supaya scroll tidak panjang; semua state di
+// atas dipertahankan saat pindah tab.
+var kasirSubTab = 'barang';  // tab kasir yang sedang dibuka
 var kasirAuthed = false;
 var kasirPinSet = false;     // dari /api/kasir/status
 var kasirPasskeyEnabled = false;
@@ -57,6 +61,7 @@ function onUnauthorized() {
   renderLogin();
 }
 function resetKasirState() {
+  kasirSubTab = 'barang';
   kasirCart = {};
   kasirSearch = '';
   kasirPay = 'tunai';
@@ -315,7 +320,7 @@ function kasirCartHtml() {
   var total = kasirTotal();
   var html = '<h2>Keranjang</h2>';
   if (!lines.length) {
-    html += '<p class="muted">Keranjang kosong. Ketuk "+ Tambah" pada barang di atas.</p>';
+    html += '<p class="muted">Keranjang kosong. Ketuk "+ Tambah" pada barang di tab Barang.</p>';
   } else {
     html += lines.map(function (ln) {
       return '<div class="kasir-line"><div class="kasir-item-info"><b>' + esc(ln.product.name) + '</b>' +
@@ -430,30 +435,74 @@ async function render() {
   kasirWargaList = Array.isArray(data[1]) ? data[1] : [];
   if (data[2]) kasirSales = data[2];
   var view = $('view');
-  view.innerHTML = '<h1>Kasir</h1>' +
-    (kasirLastSale
-      ? '<div class="notice ok"><b>Penjualan #' + esc(kasirLastSale.id) + ' selesai</b> — ' +
+  view.innerHTML = '<div id="kasirBox">' + kasirViewHtml() + '</div>';
+  hideSplash();
+}
+// FITUR: Tab kasir 2026-12-20 — pilih barang, keranjang, riwayat + sidik jari
+// tidak lagi satu frame scroll panjang. Pindah tab hanya membangun
+// ulang isi #kasirBox dari state yang sudah ada (tanpa fetch), jadi
+// keranjang/cara bayar/uang dibayar/warga/pencarian/tanggal riwayat
+// utuh; render()/polling juga memakai kasirSubTab yang sama.
+function kasirCartCount() {
+  return Object.keys(kasirCart).reduce(function (s, id) { return s + (kasirCart[id] || 0); }, 0);
+}
+function kasirTabsHtml() {
+  var tabs = [['barang', 'Barang'], ['keranjang', 'Keranjang'], ['riwayat', 'Riwayat'], ['sidikjari', 'Sidik jari']];
+  var count = kasirCartCount();
+  return '<div class="kasir-tabs" role="tablist">' + tabs.map(function (t) {
+    return '<button type="button" role="tab" data-kasir-tab="' + t[0] + '" class="kasir-tab' +
+      (kasirSubTab === t[0] ? ' active' : '') + '" onclick="kasirSetSubTab(\'' + t[0] + '\')">' + t[1] +
+      (t[0] === 'keranjang'
+        ? ' <span id="kasirCartBadge" class="kasir-tab-badge"' + (count ? '' : ' hidden') + '>' + count + '</span>'
+        : '') +
+      '</button>';
+  }).join('') + '</div>';
+}
+function kasirSetSubTab(t) {
+  kasirSubTab = t;
+  var box = $('kasirBox');
+  if (box) {
+    box.innerHTML = kasirViewHtml();
+    var y = box.getBoundingClientRect().top + window.scrollY - 8;
+    window.scrollTo(0, Math.max(0, y));
+  }
+}
+function kasirNewSale() { kasirLastSale = null; kasirSetSubTab('barang'); }
+function kasirViewHtml() {
+  var html = '<h1>Kasir</h1>' + kasirTabsHtml();
+  if (kasirSubTab === 'keranjang') {
+    if (kasirLastSale) {
+      html += '<div class="notice ok"><b>Penjualan #' + esc(kasirLastSale.id) + ' selesai</b> — ' +
         kasirPayLabel(kasirLastSale.paymentMethod) + ' · Total ' + fmtRp(kasirLastSale.total) +
         (kasirLastSale.paymentMethod === 'tunai' ? ' · Kembalian ' + fmtRp(kasirLastSale.changeAmount) : '') +
         '<div class="row" style="margin-top:8px">' +
         '<button type="button" class="btn btn-small" onclick="printSaleStruk(' + kasirLastSale.id + ')">Cetak struk</button>' +
-        '<button type="button" class="btn btn-secondary btn-small" onclick="kasirLastSale=null;render()">Penjualan baru</button></div></div>'
-      : '') +
-    '<div class="card"><h2>Pilih barang</h2>' +
-    // FITUR: Scan barcode kasir 2026-12-20 — tombol scan kamera yang
-    // jelas terlihat; hasil scan dicocokkan ke daftar barang yang sudah
-    // dimuat (termasuk hidden) dan langsung masuk keranjang.
-    '<button type="button" class="btn btn-block" style="margin:0 0 10px" onclick="kasirScan()">Scan barang</button>' +
-    '<input type="search" placeholder="Cari barang..." value="' + esc(kasirSearch) + '" oninput="kasirSearchInput(this)">' +
-    '<div id="kasirGrid" style="margin-top:10px">' + kasirGridHtml() + '</div></div>' +
-    '<div class="card" id="kasirCartBox">' + kasirCartHtml() + '</div>' +
-    '<div class="card">' + kasirHistoryHtml() + '</div>' +
-    '<div class="card">' + kasirSettingsHtml() + '</div>';
-  hideSplash();
+        '<button type="button" class="btn btn-secondary btn-small" onclick="kasirNewSale()">Penjualan baru</button></div></div>';
+    }
+    html += '<div class="card" id="kasirCartBox">' + kasirCartHtml() + '</div>';
+  } else if (kasirSubTab === 'riwayat') {
+    html += '<div class="card">' + kasirHistoryHtml() + '</div>';
+  } else if (kasirSubTab === 'sidikjari') {
+    html += '<div class="card">' + kasirSettingsHtml() + '</div>';
+  } else {
+    html += '<div class="card"><h2>Pilih barang</h2>' +
+      // FITUR: Scan barcode kasir 2026-12-20 — tombol scan kamera yang
+      // jelas terlihat; hasil scan dicocokkan ke daftar barang yang sudah
+      // dimuat (termasuk hidden) dan langsung masuk keranjang.
+      '<button type="button" class="btn btn-block" style="margin:0 0 10px" onclick="kasirScan()">Scan barang</button>' +
+      '<input type="search" placeholder="Cari barang..." value="' + esc(kasirSearch) + '" oninput="kasirSearchInput(this)">' +
+      '<div id="kasirGrid" style="margin-top:10px">' + kasirGridHtml() + '</div></div>';
+  }
+  return html;
 }
+
 function kasirRefresh() {
   var g = $('kasirGrid'); if (g) g.innerHTML = kasirGridHtml();
   var c = $('kasirCartBox'); if (c) c.innerHTML = kasirCartHtml();
+  // FITUR: Tab kasir — penanda jumlah item di tab Keranjang ikut
+  // diperbarui tanpa pindah tab (tambah dari grid/scan, ubah qty).
+  var b = $('kasirCartBadge');
+  if (b) { var n = kasirCartCount(); b.textContent = n; b.hidden = !n; }
 }
 function kasirSearchInput(el) {
   kasirSearch = el.value;
@@ -542,6 +591,7 @@ async function kasirSubmit() {
     toast('Penjualan selesai. Total ' + fmtRp(r.sale.total) +
       (r.sale.paymentMethod === 'tunai' ? ', kembalian ' + fmtRp(r.sale.changeAmount) : '') + '.');
     kasirBusy = false;
+    kasirSubTab = 'keranjang'; // FITUR: Tab kasir — kartu sukses di tab Keranjang
     render(); // muat ulang stok + riwayat + saldo warga
   } catch (err) {
     kasirBusy = false;

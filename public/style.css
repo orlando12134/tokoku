@@ -263,3 +263,14 @@ small, .muted { color: var(--muted); }
    Admin, hanya jaraknya disesuaikan dengan etalase. */
 .shop-search-row { margin-bottom: 6px; }
 .shop-search-count { margin: 0 0 10px; }
+
+/* FITUR: Tab kasir 2026-12-20 — Barang / Keranjang / Riwayat (di
+   aplikasi /kasir + Sidik jari) supaya scroll kasir tidak panjang.
+   Tab sama lebar (flex:1) muat di HP 390px tanpa overflow; penanda
+   angka merah di tab Keranjang = jumlah item keranjang. Aplikasi
+   kasir memakai cokelat (#b45309) untuk tab aktif, Admin hijau. */
+.kasir-tabs { display: flex; gap: 6px; margin: 0 0 12px; }
+.kasir-tab { flex: 1; min-width: 0; padding: 10px 4px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-weight: 700; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.kasir-tab.active { background: var(--green); border-color: var(--green); color: #fff; }
+.kasir-view .kasir-tab.active { background: #b45309; border-color: #b45309; }
+.kasir-tab-badge { display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--red); color: #fff; font-size: 12px; line-height: 18px; text-align: center; vertical-align: 1px; }
