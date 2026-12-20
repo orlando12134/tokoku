@@ -308,3 +308,9 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Jumlah hasil tampil (mis. "3 barang"); bila tidak ada yang cocok tampil "Tidak ada barang yang cocok."; tombol × mengosongkan pencarian dan menampilkan semua barang lagi
 - [x] Barang tersembunyi tetap ikut tersaring dan tampil dengan penanda "Disembunyikan"; klik Ubah dari hasil saringan bekerja seperti biasa dan pencarian tetap setelah simpan
 - [x] Mengetik tidak kehilangan fokus/kursor, dan kata pencarian dipulihkan setelah render ulang/polling; form +Barang/ubah dan draft tidak terpengaruh
+
+## Pencarian barang di aplikasi warga (2026-12-20)
+- [x] Kotak "Cari barang…" di menu Belanja warga (di atas chip kategori) menyaring etalase langsung saat mengetik berdasarkan nama atau kategori (sebagian kata, beberapa kata, tidak peka huruf besar/kecil)
+- [x] Pencarian bekerja bersama chip kategori terpilih (hasil harus cocok pencarian DAN kategori); jumlah hasil tampil (mis. "3 barang"); bila tidak ada yang cocok tampil "Tidak ada barang yang cocok."; tombol × mengosongkan pencarian
+- [x] Barang tersembunyi tidak pernah muncul di pencarian; klik barang hasil saringan tetap membuka detail + pemilih jumlah, dan tambah ke keranjang dari hasil saringan bekerja seperti biasa
+- [x] Mengetik tidak kehilangan fokus/kursor, kata pencarian dipulihkan setelah render ulang/polling, dan keranjang tidak terpengaruh
