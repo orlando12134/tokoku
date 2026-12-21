@@ -748,6 +748,14 @@ async function renderAdminHome(view) {
     '<div class="switch-row"><span>Gratis ongkir bila bayar pakai saldo</span><label class="switch"><input type="checkbox" ' + (settings.freeShippingBalance ? 'checked' : '') + ' onchange="toggleFreeShipping(this.checked)"><span class="slider"></span></label></div>' +
     '<div class="switch-row"><span>Toko Buka / Tutup</span><label class="switch"><input type="checkbox" ' + (isStoreOpen() ? 'checked' : '') + ' onchange="toggleStoreOpen(this.checked)"><span class="slider"></span></label></div>' +
     '<p class="muted">Saat ini: <b>' + (isStoreOpen() ? 'Buka' : 'Tutup') + '</b> · Gratis ongkir saldo: <b>' + (settings.freeShippingBalance ? 'Aktif' : 'Mati') + '</b></p></div>' +
+    // FITUR: Aturan saldo 2026-12-21 — minimal top-up + masa berlaku
+    // harga spesial, diatur Admin di sini. 0 = aturan itu nonaktif.
+    // Mengubah masa berlaku hanya memengaruhi top-up berikutnya.
+    '<div class="card"><h2>Aturan saldo</h2>' +
+    '<label>Minimal top-up (Rp)</label><input id="minTopupInput" type="number" min="0" step="1000" value="' + Number(settings.minTopup != null ? settings.minTopup : 50000) + '">' +
+    '<label>Masa berlaku harga spesial (hari)</label><input id="specialDaysInput" type="number" min="0" step="1" value="' + Number(settings.specialPriceDays != null ? settings.specialPriceDays : 30) + '">' +
+    '<p class="muted">Harga spesial bayar saldo berlaku selama masa ini sejak top-up disetujui, selama saldo spesial warga menutup total belanja. Isi 0 untuk menonaktifkan aturan (tanpa minimal / harga spesial selalu berlaku). Mengubah masa berlaku hanya memengaruhi top-up berikutnya.</p>' +
+    '<button type="button" class="btn btn-block" onclick="saveSaldoRules()">Simpan aturan saldo</button></div>' +
     '<div class="card"><h2>Keamanan Admin</h2>' +
     '<p>Authenticator: <b>' + (adminTotpEnabled ? 'Aktif' : 'Belum aktif') + '</b></p>' +
     '<p class="muted">' + (adminTotpEnabled ? 'Login admin wajib memasukkan kode 6 digit dari aplikasi authenticator.' : 'Aktifkan authenticator supaya login admin memakai kode 6 digit dari aplikasi authenticator (Google Authenticator, Authy, atau 2FAS).') + '</p>' +
@@ -787,6 +795,13 @@ async function saveSettingsPatch(patch) {
   catch (err) { toast('Gagal menyimpan pengaturan: ' + err.message, false); }
 }
 async function saveDeliveryFee() { var v = Number(($('feeInput') || {}).value); if (isNaN(v) || v < 0) { toast('Nominal ongkir tidak valid.', false); return; } await saveSettingsPatch({ deliveryFee: v }); }
+async function saveSaldoRules() {
+  var minTopup = Number(($('minTopupInput') || {}).value);
+  var days = Number(($('specialDaysInput') || {}).value);
+  if (isNaN(minTopup) || minTopup < 0) { toast('Minimal top-up tidak valid.', false); return; }
+  if (isNaN(days) || days < 0) { toast('Masa berlaku harga spesial tidak valid.', false); return; }
+  await saveSettingsPatch({ minTopup: Math.trunc(minTopup), specialPriceDays: Math.trunc(days) });
+}
 async function toggleFreeShipping(on) { await saveSettingsPatch({ freeShippingBalance: !!on }); }
 async function toggleStoreOpen(on) { await saveSettingsPatch({ storeOpen: on ? 1 : 0 }); }
 
@@ -1049,7 +1064,11 @@ async function renderAdminWarga(view) {
     // FITUR: Foto profil warga — foto di daftar warga (termasuk yang
     // menunggu verifikasi); inisial bila warga belum pasang foto.
     return '<div class="card"><div class="warga-row">' + avatarHtml(w, 'avatar-sm') + '<div class="warga-info"><b>' + esc(w.name) + '</b> <span class="status-pill">' + esc(st) + '</span>' +
-      '<p class="muted">' + esc(w.phone) + ' · Blok ' + esc(w.blok) + ' No. ' + esc(w.houseNo) + (rejectReason(w) ? '<br>Alasan ditolak: ' + esc(rejectReason(w)) : '') + '</p></div></div>' +
+      '<p class="muted">' + esc(w.phone) + ' · Blok ' + esc(w.blok) + ' No. ' + esc(w.houseNo) + (rejectReason(w) ? '<br>Alasan ditolak: ' + esc(rejectReason(w)) : '') +
+      // FITUR: Aturan saldo — saldo + saldo harga spesial per warga.
+      '<br>Saldo: <b>' + fmtRp(w.balance || 0) + '</b> · Saldo spesial: <b>' + fmtRp(w.specialBalance || 0) + '</b>' +
+      (Number(w.specialBalance) > 0 && w.specialExpiresAt ? ' (sampai ' + esc(fmtDateOnly(w.specialExpiresAt)) + ')' : '') +
+      '</p></div></div>' +
       '<div class="row">' +
       (isPending(w) ? '<button type="button" class="btn btn-small" onclick="approveWarga(' + w.id + ')">Setujui</button>' +
         '<button type="button" class="btn btn-danger btn-small" onclick="rejectWarga(' + w.id + ')">Tolak</button>' : '') +
@@ -1074,7 +1093,10 @@ async function showWargaHistory(id) {
     var orders = h.orders || [], topups = h.topups || [];
     openModal('<h2>Riwayat — ' + esc(w.name || ('Warga #' + id)) + '</h2>' +
       // FITUR: Foto profil warga — foto (atau inisial) di riwayat warga.
-      '<div class="warga-row">' + avatarHtml(w, 'avatar-lg') + '<div class="warga-info">' + esc(w.phone || '') + '<br>Blok ' + esc(w.blok || '') + ' No. ' + esc(w.houseNo || '') + '<br>Saldo: <b>' + fmtRp(w.balance || 0) + '</b></div></div>' +
+      '<div class="warga-row">' + avatarHtml(w, 'avatar-lg') + '<div class="warga-info">' + esc(w.phone || '') + '<br>Blok ' + esc(w.blok || '') + ' No. ' + esc(w.houseNo || '') + '<br>Saldo: <b>' + fmtRp(w.balance || 0) + '</b>' +
+      '<br>Saldo spesial: <b>' + fmtRp(w.specialBalance || 0) + '</b>' +
+      (Number(w.specialBalance) > 0 && w.specialExpiresAt ? ' (sampai ' + esc(fmtDateOnly(w.specialExpiresAt)) + ')' : '') +
+      '</div></div>' +
       '<p><b>Total belanja: ' + fmtRp(h.totalSpent) + '</b></p>' +
       '<h3>Pesanan (' + orders.length + ')</h3>' + (orders.length ? orders.map(function (o) { return '<div class="list-item">' + fmtDate(o.createdAt || o.date) + ' · ' + esc(orderStatusLabel(o.status)) + ' · <b>' + fmtRp(o.total) + '</b></div>'; }).join('') : '<p class="muted">Belum ada pesanan.</p>') +
       '<h3>Top-up (' + topups.length + ')</h3>' + (topups.length ? topups.map(function (t) {
@@ -1175,8 +1197,28 @@ async function sendAdminChat() { if (adminChatWargaId) await sendChat('admin', a
 // TIDAK membangun ulang tab ini supaya penjualan yang sedang disusun
 // tidak hilang. Harga di layar mengikuti cara bayar (saldo = harga
 // spesial); harga akhir selalu dihitung ulang server dari database.
+// FITUR: Aturan saldo 2026-12-21 — harga spesial kasir hanya bila saldo
+// spesial warga terpilih menutup total harga spesial keranjang; selain
+// itu harga normal untuk semuanya, sama seperti hitungan server.
+function kasirSelectedWarga() {
+  return kasirWargaList.find(function (x) { return String(x.id) === String(kasirWargaId); }) || null;
+}
+function kasirSpecialTotal() {
+  return Object.keys(kasirCart).reduce(function (sum, id) {
+    var p = findProduct(id);
+    if (!p) return sum;
+    var unit = p.specialPrice != null ? Number(p.specialPrice) : (Number(p.price) || 0);
+    return sum + unit * (kasirCart[id] || 0);
+  }, 0);
+}
+function kasirUseSpecial() {
+  if (kasirPay !== 'saldo') return false;
+  var w = kasirSelectedWarga();
+  if (!w) return false;
+  return (Number(w.specialBalance) || 0) >= kasirSpecialTotal();
+}
 function kasirUnitPrice(p) {
-  if (kasirPay === 'saldo' && p.specialPrice != null) return Number(p.specialPrice);
+  if (kasirUseSpecial() && p.specialPrice != null) return Number(p.specialPrice);
   return Number(p.price) || 0;
 }
 function kasirCartLines() {
@@ -1212,7 +1254,7 @@ function kasirGridHtml() {
       '<div class="kasir-item-info"><b>' + esc(p.name) + '</b>' +
       (hidden ? ' <span class="status-pill">Disembunyikan</span>' : '') +
       '<br><span class="product-price">' + fmtRp(kasirUnitPrice(p)) + '</span>' +
-      (kasirPay === 'saldo' && p.specialPrice != null ? ' <span class="muted"><s>' + fmtRp(p.price) + '</s> harga saldo</span>' : '') +
+      (kasirUseSpecial() && p.specialPrice != null ? ' <span class="muted"><s>' + fmtRp(p.price) + '</s> harga saldo</span>' : '') +
       '<br><span class="muted">Stok: ' + stock + (inCart ? ' · di keranjang: ' + inCart : '') + '</span></div>' +
       '<button type="button" class="btn btn-small" ' + (stock <= 0 || inCart >= stock ? 'disabled' : '') +
       ' onclick="kasirAdd(' + p.id + ')">+ Tambah</button></div>';
@@ -1278,12 +1320,18 @@ function kasirCartHtml() {
       '<option value="">— Pilih warga —</option>' +
       kasirWargaList.map(function (x) {
         return '<option value="' + x.id + '"' + (String(x.id) === String(kasirWargaId) ? ' selected' : '') + '>' +
-          esc(x.name) + ' — saldo ' + fmtRp(x.balance) + '</option>';
+          esc(x.name) + ' — saldo ' + fmtRp(x.balance) + ' · spesial ' + fmtRp(x.specialBalance || 0) + '</option>';
       }).join('') + '</select>' +
       (w ? '<p style="margin:8px 0 0">Saldo ' + esc(w.name) + ': <b>' + fmtRp(w.balance) + '</b>' +
-        (Number(w.balance) < total ? ' <span class="err">— tidak cukup untuk total ini.</span>' : '') +
-        '<br><span class="muted">Harga memakai harga spesial saldo.</span></p>'
-        : '<p class="muted" style="margin:8px 0 0">Harga memakai harga spesial saldo.</p>');
+        ' · Saldo spesial: <b>' + fmtRp(w.specialBalance || 0) + '</b>' +
+        (Number(w.balance) < total ? ' <span class="err">— tidak cukup untuk total ini.</span>' : '') + '</p>' +
+        (kasirUseSpecial()
+          ? '<div class="notice ok">Harga spesial saldo berlaku untuk penjualan ini.</div>'
+          : (kasirSpecialTotal() < Object.keys(kasirCart).reduce(function (sum, id) { var p = findProduct(id); return sum + (p ? (Number(p.price) || 0) * (kasirCart[id] || 0) : 0); }, 0)
+            ? '<div class="warn-box"><b>Harga normal berlaku.</b> Saldo spesial ' + esc(w.name) + ' ' + fmtRp(w.specialBalance || 0) +
+              ', kurang dari total harga spesial ' + fmtRp(kasirSpecialTotal()) + '. Sarankan top-up lagi untuk mendapat harga spesial.</div>'
+            : ''))
+        : '<p class="muted" style="margin:8px 0 0">Pilih warga untuk melihat saldo spesialnya. Harga spesial berlaku bila saldo spesial menutup total belanja.</p>');
   }
   html += '<button type="button" id="kasirSubmitBtn" class="btn btn-block" ' +
     (kasirCanSubmit() ? '' : 'disabled') + ' onclick="kasirSubmit()">' +

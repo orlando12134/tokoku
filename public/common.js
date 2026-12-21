@@ -21,7 +21,7 @@ var SLOTS = ['09.00-10.00', '11.00-12.00', '16.00-17.00', '19.00-20.00'];
 })();
 
 // ---------- State bersama ----------
-var settings = { deliveryFee: 2000, freeShippingBalance: false, storeOpen: 1 };
+var settings = { deliveryFee: 2000, freeShippingBalance: false, storeOpen: 1, minTopup: 50000, specialPriceDays: 30 };
 var products = [];
 var chatPoll = null;
 var pendingChatImage = null;
@@ -31,6 +31,19 @@ var reasonCb = null;
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function fmtRp(n) { n = Number(n) || 0; return 'Rp' + n.toLocaleString('id-ID'); }
 function fmtDate(d) { try { return new Date(d).toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) { return String(d || ''); } }
+// FITUR: Aturan saldo 2026-12-21 — tanggal saja (WIB) untuk masa berlaku
+// harga spesial, mis. "berlaku sampai 20 Jan 2027".
+function fmtDateOnly(d) {
+  try {
+    return new Date(d).toLocaleDateString('id-ID', {
+      day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta'
+    });
+  } catch (e) { return String(d || ''); }
+}
+function specialPriceDays() {
+  var d = Number(settings && settings.specialPriceDays);
+  return isFinite(d) ? d : 30;
+}
 function $(id) { return document.getElementById(id); }
 function isStoreOpen() { return settings.storeOpen === 1 || settings.storeOpen === true || settings.storeOpen === '1'; }
 // FITUR: daftar barang pesanan disimpan sebagai JSON string di SQLite —
@@ -409,7 +422,8 @@ function productsKey() {
 }
 function wargaKey(list) {
   return JSON.stringify((list || []).map(function (w) {
-    return [w.id, w.name, w.phone, w.blok, w.houseNo, w.status, w.rejectReason || null, w.balance, w.photoHash || null];
+    return [w.id, w.name, w.phone, w.blok, w.houseNo, w.status, w.rejectReason || null, w.balance, w.photoHash || null,
+      (w.specialBalance === undefined ? null : w.specialBalance), w.specialExpiresAt || null];
   }));
 }
 function ordersKey(orders) {

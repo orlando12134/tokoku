@@ -258,8 +258,28 @@ function openKasirPasskeyRemove() {
 // di layar mengikuti cara bayar (saldo = harga spesial), harga akhir
 // selalu dihitung ulang server dari database. Keranjang di state JS
 // supaya render ulang tidak menghapus penjualan yang sedang disusun.
+// FITUR: Aturan saldo 2026-12-21 — harga spesial kasir hanya bila saldo
+// spesial warga terpilih menutup total harga spesial keranjang; selain
+// itu harga normal untuk semuanya, sama seperti hitungan server.
+function kasirSelectedWarga() {
+  return kasirWargaList.find(function (x) { return String(x.id) === String(kasirWargaId); }) || null;
+}
+function kasirSpecialTotal() {
+  return Object.keys(kasirCart).reduce(function (sum, id) {
+    var p = findProduct(id);
+    if (!p) return sum;
+    var unit = p.specialPrice != null ? Number(p.specialPrice) : (Number(p.price) || 0);
+    return sum + unit * (kasirCart[id] || 0);
+  }, 0);
+}
+function kasirUseSpecial() {
+  if (kasirPay !== 'saldo') return false;
+  var w = kasirSelectedWarga();
+  if (!w) return false;
+  return (Number(w.specialBalance) || 0) >= kasirSpecialTotal();
+}
 function kasirUnitPrice(p) {
-  if (kasirPay === 'saldo' && p.specialPrice != null) return Number(p.specialPrice);
+  if (kasirUseSpecial() && p.specialPrice != null) return Number(p.specialPrice);
   return Number(p.price) || 0;
 }
 function kasirCartLines() {
@@ -295,7 +315,7 @@ function kasirGridHtml() {
       '<div class="kasir-item-info"><b>' + esc(p.name) + '</b>' +
       (hidden ? ' <span class="status-pill">Disembunyikan</span>' : '') +
       '<br><span class="product-price">' + fmtRp(kasirUnitPrice(p)) + '</span>' +
-      (kasirPay === 'saldo' && p.specialPrice != null ? ' <span class="muted"><s>' + fmtRp(p.price) + '</s> harga saldo</span>' : '') +
+      (kasirUseSpecial() && p.specialPrice != null ? ' <span class="muted"><s>' + fmtRp(p.price) + '</s> harga saldo</span>' : '') +
       '<br><span class="muted">Stok: ' + stock + (inCart ? ' · di keranjang: ' + inCart : '') + '</span></div>' +
       '<button type="button" class="btn btn-small" ' + (stock <= 0 || inCart >= stock ? 'disabled' : '') +
       ' onclick="kasirAdd(' + p.id + ')">+ Tambah</button></div>';
@@ -361,12 +381,18 @@ function kasirCartHtml() {
       '<option value="">— Pilih warga —</option>' +
       kasirWargaList.map(function (x) {
         return '<option value="' + x.id + '"' + (String(x.id) === String(kasirWargaId) ? ' selected' : '') + '>' +
-          esc(x.name) + ' — saldo ' + fmtRp(x.balance) + '</option>';
+          esc(x.name) + ' — saldo ' + fmtRp(x.balance) + ' · spesial ' + fmtRp(x.specialBalance || 0) + '</option>';
       }).join('') + '</select>' +
       (w ? '<p style="margin:8px 0 0">Saldo ' + esc(w.name) + ': <b>' + fmtRp(w.balance) + '</b>' +
-        (Number(w.balance) < total ? ' <span class="err">— tidak cukup untuk total ini.</span>' : '') +
-        '<br><span class="muted">Harga memakai harga spesial saldo.</span></p>'
-        : '<p class="muted" style="margin:8px 0 0">Harga memakai harga spesial saldo.</p>');
+        ' · Saldo spesial: <b>' + fmtRp(w.specialBalance || 0) + '</b>' +
+        (Number(w.balance) < total ? ' <span class="err">— tidak cukup untuk total ini.</span>' : '') + '</p>' +
+        (kasirUseSpecial()
+          ? '<div class="notice ok">Harga spesial saldo berlaku untuk penjualan ini.</div>'
+          : (kasirSpecialTotal() < Object.keys(kasirCart).reduce(function (sum, id) { var p = findProduct(id); return sum + (p ? (Number(p.price) || 0) * (kasirCart[id] || 0) : 0); }, 0)
+            ? '<div class="warn-box"><b>Harga normal berlaku.</b> Saldo spesial ' + esc(w.name) + ' ' + fmtRp(w.specialBalance || 0) +
+              ', kurang dari total harga spesial ' + fmtRp(kasirSpecialTotal()) + '. Sarankan top-up lagi untuk mendapat harga spesial.</div>'
+            : ''))
+        : '<p class="muted" style="margin:8px 0 0">Pilih warga untuk melihat saldo spesialnya. Harga spesial berlaku bila saldo spesial menutup total belanja.</p>');
   }
   html += '<button type="button" id="kasirSubmitBtn" class="btn btn-block" ' +
     (kasirCanSubmit() ? '' : 'disabled') + ' onclick="kasirSubmit()">' +
