@@ -334,3 +334,12 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Pesanan ambil di toko tetap Baru → Diproses → Selesai, tanpa tombol Sedang diantar (server juga menolak status itu untuk pesanan ambil)
 - [x] Warga melihat label "Sedang diantar" berpenanda oranye di Pesanan Saya, terbarui sendiri lewat polling, lengkap dengan keterangan "Pesanan sedang diantar ke rumah."
 - [x] Warga tetap hanya bisa membatalkan saat Baru; keuntungan pesanan yang sedang diantar tetap terhitung seperti pesanan aktif lain
+
+## Aturan saldo: minimal top-up + harga spesial 30 hari (2026-12-21)
+- [x] Minimal top-up Rp50.000 (bisa diubah Admin di Beranda, kartu "Aturan saldo"; isi 0 = tanpa minimal) — top-up di bawah minimal ditolak server dan form warga dengan pesan menyebut nominal minimalnya
+- [x] Harga spesial bayar saldo berlaku 30 hari sejak top-up disetujui (masa bisa diubah Admin; isi 0 hari = selalu berlaku; mengubah masa hanya memengaruhi top-up berikutnya)
+- [x] Aturan harga sederhana: saldo spesial (sisa top-up yang belum lewat masa) menutup total harga spesial → seluruh pesanan/penjualan kasir memakai harga spesial; kurang → seluruhnya harga normal tanpa campur, saldo tetap bisa dipakai, ongkir gratis bayar saldo tidak berubah
+- [x] Warga melihat Saldo + Saldo harga spesial beserta tanggal berlakunya di halaman Saldo dan Akun; katalog/keranjang menampilkan harga yang benar-benar berlaku plus peringatan dan saran top-up lagi bila harga normal yang berlaku
+- [x] Admin melihat saldo + saldo spesial tiap warga di daftar Warga dan riwayat transaksi; kasir (Admin + aplikasi kasir) menampilkan saldo spesial warga terpilih, harga grid mengikuti kelayakannya, dan peringatan bila harga normal berlaku
+- [x] Saldo warga yang sudah ada sebelum aturan ini mendapat masa berlaku penuh sejak aturan dipasang (tidak ada yang dirugikan, saldo tidak berubah)
+- [x] Batal pesanan/penjualan saldo mengembalikan saldo beserta masa berlaku harga spesialnya persis seperti semula

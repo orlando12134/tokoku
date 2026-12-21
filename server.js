@@ -54,7 +54,10 @@ if (USE_TURSO) {
 // lastInsertRowid berupa BigInt → selalu ubah ke Number sebelum dipakai
 // (argumen query / respons JSON tidak boleh mengandung BigInt).
 async function q(sql, args = [], ex = null) {
-  const r = await (ex || client).execute(sql, args);
+  // FITUR: Aturan saldo 2026-12-21 — baca di dalam transaksi (konsumsi
+  // lot) harus bentuk {sql, args} seperti run(): ex.execute(sql, args)
+  // membuang args diam-diam di transaksi jarak jauh Turso (lihat run()).
+  const r = ex ? await ex.execute({ sql, args }) : await client.execute(sql, args);
   return r.rows;
 }
 
@@ -88,7 +91,7 @@ function numId(v) {
 //   diterima langkah sekarang ±1 (toleransi jam).
 // - Kredensial admin tinggal di tabel settings (kunci admin_password_hash,
 //   admin_totp_secret, admin_totp_enabled) — getSettings() hanya mengembalikan
-//   tiga kunci toko, jadi hash/secret TIDAK PERNAH keluar lewat /api/settings.
+//   kunci toko, jadi hash/secret TIDAK PERNAH keluar lewat /api/settings.
 // - Sesi: token acak 32 byte, hanya sha256-nya yang disimpan di tabel
 //   admin_sessions (berlaku 30 hari); token mentah hanya diberikan sekali
 //   saat login.
@@ -517,7 +520,16 @@ async function wargaLoginOut(warga) {
   if (!warga) return null;
   const pk = await qOne('SELECT COUNT(*) AS c FROM warga_passkeys WHERE warga_id = ?', [warga.id])
     .catch(function () { return null; });
-  return { ...warga, photoHash: imgHash(warga.photo), passkeyEnabled: !!(pk && Number(pk.c) > 0) };
+  // FITUR: Aturan saldo 2026-12-21 — saldo spesial + tanggal kedaluwarsa
+  // terdekat ikut dikirim supaya katalog/keranjang/Akun warga bisa
+  // menampilkan harga yang benar tanpa endpoint baru.
+  const info = await specialBalanceInfo(warga.id);
+  return {
+    ...warga, photoHash: imgHash(warga.photo),
+    passkeyEnabled: !!(pk && Number(pk.c) > 0),
+    specialBalance: info.specialBalance,
+    specialExpiresAt: info.specialExpiresAt,
+  };
 }
 
 // ============================================================================
@@ -527,7 +539,7 @@ async function wargaLoginOut(warga) {
 // selalu terintegrasi. Tab Kasir di Admin tetap ada untuk pemilik.
 // - Login kasir TERPISAH untuk pegawai: PIN kasir (4-12 karakter) diatur
 //   Admin dari kartu Keamanan, disimpan hash scrypt di settings kunci
-//   kasir_pin_hash (getSettings hanya mengembalikan tiga kunci toko, jadi
+//   kasir_pin_hash (getSettings hanya mengembalikan kunci toko, jadi
 //   hash tidak pernah keluar lewat API). Awalnya belum ada PIN -> login
 //   kasir nonaktif sampai Admin mengaturnya.
 // - Login sidik jari kasir (passkey WebAuthn, helper yang sama dengan
@@ -700,7 +712,11 @@ function orderWithHash(order, lite) {
     if (lite) return { ...clean, image: undefined, imageHash: h };
     return { ...clean, imageHash: h };
   });
-  return { ...order, items: JSON.stringify(items) };
+  const out = { ...order, items: JSON.stringify(items) };
+  // FITUR: Aturan saldo — rincian konsumsi lot internal server, tidak
+  // dikirim ke klien mana pun.
+  delete out.balance_lot_consumption;
+  return out;
 }
 // FITUR: Kasir + Keuntungan 2026-12-20 — buang costPrice dari snapshot
 // pesanan pada respons yang mengembalikan baris pesanan apa adanya
@@ -713,7 +729,9 @@ function stripOrderCost(order) {
     delete clean.costPrice;
     return clean;
   });
-  return { ...order, items: JSON.stringify(items) };
+  const out = { ...order, items: JSON.stringify(items) };
+  delete out.balance_lot_consumption; // internal server (aturan saldo)
+  return out;
 }
 
 // FITUR: Transaksi atomik via libsql (client.transaction('write')).
@@ -902,6 +920,24 @@ const SCHEMA_SQL = `
     qty INTEGER NOT NULL,
     image_hash TEXT NULL
   );
+
+  -- FITUR: Aturan saldo 2026-12-21 — lot saldo per top-up yang disetujui.
+  -- Saldo total warga tetap kolom warga.balance; lot hanya menentukan
+  -- kelayakan harga spesial: saldo spesial = sisa lot yang belum
+  -- kedaluwarsa (expires_at NULL = tidak kedaluwarsa, masa berlaku 0
+  -- hari). Harga spesial berlaku untuk seluruh pesanan/penjualan saldo
+  -- hanya bila saldo spesial >= total harga spesial; bila kurang, harga
+  -- normal untuk semuanya (tanpa campur). Konsumsi lot: yang kedaluwarsa
+  -- lebih dulu, lalu FIFO; rincian konsumsi disimpan di
+  -- orders/sales.balance_lot_consumption supaya batal mengembalikan lot
+  -- persis seperti semula.
+  CREATE TABLE IF NOT EXISTS balance_lots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    warga_id INTEGER NOT NULL,
+    amount_remaining INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NULL
+  );
 `;
 
 // FITUR: Inisialisasi database saat start — skema + migrasi + settings default.
@@ -941,6 +977,17 @@ async function initDb() {
     await client.execute('ALTER TABLE products ADD COLUMN barcode TEXT NULL');
   } catch { /* kolom barcode sudah ada */ }
 
+  // FITUR: Aturan saldo 2026-12-21 — migrasi AMAN: kolom rincian konsumsi
+  // lot pada pesanan + penjualan kasir (JSON nullable). Pesanan/penjualan
+  // lama tetap utuh dengan NULL; bila dibatalkan, saldonya kembali sebagai
+  // lot baru masa berlaku penuh (lihat restoreBalanceLots).
+  try {
+    await client.execute('ALTER TABLE orders ADD COLUMN balance_lot_consumption TEXT NULL');
+  } catch { /* kolom balance_lot_consumption sudah ada */ }
+  try {
+    await client.execute('ALTER TABLE sales ADD COLUMN balance_lot_consumption TEXT NULL');
+  } catch { /* kolom balance_lot_consumption sudah ada */ }
+
   // FITUR: Skala 2026-11-14 — backfill tabel images dari gambar yang sudah
   // ada (produk, foto warga, pesan chat, bukti top-up, snapshot pesanan).
   // Sekali saja (flag imagesBackfilled di settings); gambar baru masuk
@@ -978,6 +1025,41 @@ async function initDb() {
     'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
     ['storeOpen', '1']
   );
+  // FITUR: Aturan saldo 2026-12-21 — default minimal top-up Rp50.000 dan
+  // masa berlaku harga spesial 30 hari sejak top-up disetujui. Admin bisa
+  // mengubah keduanya di Beranda; 0 = aturan itu nonaktif.
+  await client.execute(
+    'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
+    ['minTopup', '50000']
+  );
+  await client.execute(
+    'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
+    ['specialPriceDays', '30']
+  );
+
+  // FITUR: Aturan saldo 2026-12-21 — grandfather saldo lama: warga yang
+  // sudah punya saldo sebelum fitur ini dipasang mendapat satu lot
+  // sebesar saldonya dengan masa berlaku penuh sejak migrasi (adil, saldo
+  // tidak berubah). Sekali saja (flag balanceLotsBackfilled); bila gagal
+  // di tengah jalan flag tidak tersimpan dan diulang start berikutnya.
+  const lotsBackfilled = await qOne("SELECT value FROM settings WHERE key = 'balanceLotsBackfilled'");
+  if (!lotsBackfilled) {
+    try {
+      const daysRow = await qOne("SELECT value FROM settings WHERE key = 'specialPriceDays'");
+      const days = daysRow ? toInt(daysRow.value, 30) : 30;
+      const now = new Date();
+      const expiresAt = days > 0
+        ? new Date(now.getTime() + days * 24 * 3600 * 1000).toISOString() : null;
+      const rows = await q('SELECT id, balance FROM warga WHERE balance > 0');
+      for (const w of rows) {
+        await run(
+          'INSERT INTO balance_lots (warga_id, amount_remaining, created_at, expires_at) VALUES (?, ?, ?, ?)',
+          [w.id, w.balance, now.toISOString(), expiresAt]
+        );
+      }
+      await run("INSERT OR IGNORE INTO settings (key, value) VALUES ('balanceLotsBackfilled', '1')");
+    } catch (e) { console.error('Backfill lot saldo gagal:', e.message); }
+  }
 }
 
 // ============================================================================
@@ -1070,15 +1152,19 @@ function escHtml(s) {
 }
 
 // ============================================================================
-// FITUR: Settings — baca/tulis (deliveryFee, freeShippingBalance, storeOpen)
+// FITUR: Settings — baca/tulis (deliveryFee, freeShippingBalance, storeOpen,
+// minTopup, specialPriceDays)
 // ============================================================================
 async function getSettings() {
   const rows = await q('SELECT key, value FROM settings');
-  const out = { deliveryFee: 2000, freeShippingBalance: 0, storeOpen: 1 };
-  // FITUR: Keamanan Admin — hanya tiga kunci toko yang dikembalikan; kunci
+  const out = {
+    deliveryFee: 2000, freeShippingBalance: 0, storeOpen: 1,
+    minTopup: 50000, specialPriceDays: 30,
+  };
+  // FITUR: Keamanan Admin — hanya kunci toko yang dikembalikan; kunci
   // admin_* (hash password, secret TOTP) TIDAK PERNAH keluar lewat API ini.
   for (const r of rows) {
-    if (r.key === 'deliveryFee' || r.key === 'freeShippingBalance' || r.key === 'storeOpen') {
+    if (Object.prototype.hasOwnProperty.call(out, r.key)) {
       out[r.key] = toInt(r.value, out[r.key]);
     }
   }
@@ -1086,13 +1172,15 @@ async function getSettings() {
 }
 
 async function setSettings(patch) {
-  const allowed = ['deliveryFee', 'freeShippingBalance', 'storeOpen'];
+  const allowed = ['deliveryFee', 'freeShippingBalance', 'storeOpen', 'minTopup', 'specialPriceDays'];
   for (const key of allowed) {
     if (patch[key] !== undefined && patch[key] !== null) {
       const v = toInt(patch[key]);
       if (v === null) continue;
-      // freeShippingBalance & storeOpen hanya 0/1
-      const val = (key === 'deliveryFee') ? String(v) : String(v ? 1 : 0);
+      // freeShippingBalance & storeOpen hanya 0/1; nominal/hari tidak
+      // boleh negatif (0 = aturan nonaktif untuk minTopup/specialPriceDays).
+      const val = (key === 'freeShippingBalance' || key === 'storeOpen')
+        ? String(v ? 1 : 0) : String(Math.max(0, v));
       await run(
         'INSERT INTO settings (key, value) VALUES (?, ?) ' +
         'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
@@ -1101,6 +1189,145 @@ async function setSettings(patch) {
     }
   }
   return getSettings();
+}
+
+// ============================================================================
+// FITUR: Aturan saldo 2026-12-21 — lot saldo + kelayakan harga spesial.
+// Saldo total warga tetap warga.balance; lot hanya menentukan berapa
+// saldo yang masih berhak harga spesial (saldo spesial E = sisa lot yang
+// belum kedaluwarsa). Aturan harga (pesanan online + kasir saldo, sama
+// persis): E >= total harga spesial -> seluruhnya harga spesial; E
+// kurang -> seluruhnya harga normal (tanpa campur), saldo tetap bisa
+// dipakai. Ongkir gratis bayar saldo tidak berubah.
+// ============================================================================
+function lotExpiresAt(days, from) {
+  const d = toInt(days, 0);
+  if (!d || d <= 0) return null; // 0 hari = harga spesial selalu berlaku
+  const base = from ? new Date(from) : new Date();
+  return new Date(base.getTime() + d * 24 * 3600 * 1000).toISOString();
+}
+function lotIsUnexpired(lot, now) {
+  return !lot.expires_at || lot.expires_at > now;
+}
+async function specialBalanceInfo(wargaId, ex) {
+  const now = nowIso();
+  const lots = await q(
+    'SELECT amount_remaining, expires_at FROM balance_lots ' +
+    'WHERE warga_id = ? AND amount_remaining > 0',
+    [wargaId], ex || null
+  );
+  let specialBalance = 0;
+  let specialExpiresAt = null;
+  for (const lot of lots) {
+    if (!lotIsUnexpired(lot, now)) continue;
+    specialBalance += Number(lot.amount_remaining) || 0;
+    if (lot.expires_at && (!specialExpiresAt || lot.expires_at < specialExpiresAt)) {
+      specialExpiresAt = lot.expires_at;
+    }
+  }
+  return { specialBalance, specialExpiresAt };
+}
+// Peta warga_id -> {specialBalance, specialExpiresAt} untuk daftar warga
+// (Admin + kasir) dalam satu query.
+async function specialBalanceMap() {
+  const now = nowIso();
+  const lots = await q(
+    'SELECT warga_id, amount_remaining, expires_at FROM balance_lots WHERE amount_remaining > 0'
+  );
+  const map = {};
+  for (const lot of lots) {
+    if (!lotIsUnexpired(lot, now)) continue;
+    const cur = map[lot.warga_id] || { specialBalance: 0, specialExpiresAt: null };
+    cur.specialBalance += Number(lot.amount_remaining) || 0;
+    if (lot.expires_at && (!cur.specialExpiresAt || lot.expires_at < cur.specialExpiresAt)) {
+      cur.specialExpiresAt = lot.expires_at;
+    }
+    map[lot.warga_id] = cur;
+  }
+  return map;
+}
+async function attachSpecialBalance(warga) {
+  if (!warga) return warga;
+  const info = await specialBalanceInfo(warga.id);
+  return { ...warga, specialBalance: info.specialBalance, specialExpiresAt: info.specialExpiresAt };
+}
+async function createBalanceLot(wargaId, amount, days, ex) {
+  if (!amount || amount <= 0) return null;
+  const now = new Date();
+  const info = await run(
+    'INSERT INTO balance_lots (warga_id, amount_remaining, created_at, expires_at) VALUES (?, ?, ?, ?)',
+    [wargaId, amount, now.toISOString(), lotExpiresAt(days, now)],
+    ex || null
+  );
+  return numId(info.lastInsertRowid);
+}
+// Konsumsi lot sebesar amount: lot kedaluwarsa lebih dulu (paling lama),
+// lalu lot belum kedaluwarsa paling lama (FIFO). Mengembalikan rincian
+// [{lotId, amount, createdAt, expiresAt}] untuk disimpan di
+// pesanan/penjualan supaya pembatalan mengembalikan persis seperti semula.
+async function consumeBalanceLots(wargaId, amount, ex) {
+  const now = nowIso();
+  const lots = await q(
+    'SELECT * FROM balance_lots WHERE warga_id = ? AND amount_remaining > 0 ' +
+    'ORDER BY CASE WHEN expires_at IS NOT NULL AND expires_at <= ? THEN 0 ELSE 1 END, ' +
+    'created_at ASC, id ASC',
+    [wargaId, now], ex || null
+  );
+  let remaining = amount;
+  const consumption = [];
+  for (const lot of lots) {
+    if (remaining <= 0) break;
+    const take = Math.min(Number(lot.amount_remaining) || 0, remaining);
+    if (take <= 0) continue;
+    await run(
+      'UPDATE balance_lots SET amount_remaining = amount_remaining - ? WHERE id = ?',
+      [take, lot.id], ex || null
+    );
+    consumption.push({
+      lotId: lot.id, amount: take,
+      createdAt: lot.created_at, expiresAt: lot.expires_at || null,
+    });
+    remaining -= take;
+  }
+  return consumption;
+}
+// Kembalikan lot saat pesanan/penjualan saldo dibatalkan. Rincian
+// konsumsi ada -> lot asal ditambah kembali persis (termasuk tanggal
+// kedaluwarsanya; bila baris lot sudah tidak ada, dibuat ulang dengan
+// tanggal asal). Tanpa rincian (pesanan/penjualan sebelum fitur ini)
+// atau rincian kurang dari total -> sisanya kembali sebagai lot baru
+// masa berlaku penuh.
+async function restoreBalanceLots(wargaId, consumptionJson, total, days, ex) {
+  let consumption = [];
+  if (Array.isArray(consumptionJson)) consumption = consumptionJson;
+  else if (typeof consumptionJson === 'string' && consumptionJson) {
+    try { consumption = JSON.parse(consumptionJson) || []; } catch (e) { consumption = []; }
+  }
+  let restored = 0;
+  for (const c of consumption) {
+    const amt = toInt(c && c.amount, 0);
+    if (!amt || amt <= 0) continue;
+    let updated = 0;
+    if (c.lotId) {
+      const info = await run(
+        'UPDATE balance_lots SET amount_remaining = amount_remaining + ? ' +
+        'WHERE id = ? AND warga_id = ?',
+        [amt, c.lotId, wargaId], ex || null
+      );
+      updated = Number(info && info.rowsAffected) || 0;
+    }
+    if (!updated) {
+      await run(
+        'INSERT INTO balance_lots (warga_id, amount_remaining, created_at, expires_at) VALUES (?, ?, ?, ?)',
+        [wargaId, amt, c.createdAt || nowIso(), c.expiresAt || null],
+        ex || null
+      );
+    }
+    restored += amt;
+  }
+  if (restored < total) {
+    await createBalanceLot(wargaId, total - restored, days, ex);
+  }
 }
 
 // ============================================================================
@@ -1392,12 +1619,18 @@ async function handleApi(req, res, pathname, query) {
     return sendJson(res, 200, rows.map(function (p) { return kasirProduct(p); }));
   }
   // Warga terverifikasi untuk pemilih pembayaran saldo: hanya field yang
-  // dibutuhkan kasir (id, nama, saldo, hash foto).
+  // dibutuhkan kasir (id, nama, saldo, saldo spesial, hash foto).
   if (pathname === '/api/kasir/warga/lite' && req.method === 'GET') {
     if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
     const rows = await q("SELECT * FROM warga WHERE status = 'approved' ORDER BY name COLLATE NOCASE ASC, id ASC");
+    const specialMap = await specialBalanceMap();
     return sendJson(res, 200, rows.map(function (w) {
-      return { id: w.id, name: w.name, balance: w.balance, photoHash: imgHash(w.photo) };
+      const info = specialMap[w.id] || { specialBalance: 0, specialExpiresAt: null };
+      return {
+        id: w.id, name: w.name, balance: w.balance,
+        specialBalance: info.specialBalance, specialExpiresAt: info.specialExpiresAt,
+        photoHash: imgHash(w.photo),
+      };
     }));
   }
   if (pathname === '/api/kasir/passkey/register/options' && req.method === 'POST') {
@@ -1811,7 +2044,14 @@ async function handleApi(req, res, pathname, query) {
     const rows = await q(
       'SELECT * FROM warga ORDER BY createdAt DESC, id DESC'
     );
-    return sendJson(res, 200, rows.map(withWargaHash));
+    const specialMap = await specialBalanceMap();
+    return sendJson(res, 200, rows.map(function (w) {
+      const info = specialMap[w.id] || { specialBalance: 0, specialExpiresAt: null };
+      return {
+        ...withWargaHash(w),
+        specialBalance: info.specialBalance, specialExpiresAt: info.specialExpiresAt,
+      };
+    }));
   }
   // FITUR: Performa 2026-11-14 — daftar warga ringan tanpa foto (foto
   // diambil dari cache klien menurut photoHash). Kolom photo tetap dibaca
@@ -1820,11 +2060,14 @@ async function handleApi(req, res, pathname, query) {
     const rows = await q(
       'SELECT * FROM warga ORDER BY createdAt DESC, id DESC'
     );
+    const specialMap = await specialBalanceMap();
     return sendJson(res, 200, rows.map(function (w) {
+      const info = specialMap[w.id] || { specialBalance: 0, specialExpiresAt: null };
       return {
         id: w.id, name: w.name, phone: w.phone, blok: w.blok,
         houseNo: w.houseNo, status: w.status, rejectReason: w.rejectReason,
         balance: w.balance, createdAt: w.createdAt,
+        specialBalance: info.specialBalance, specialExpiresAt: info.specialExpiresAt,
         photoHash: imgHash(w.photo),
       };
     }));
@@ -1868,7 +2111,7 @@ async function handleApi(req, res, pathname, query) {
     // FITUR: Skala 2026-11-14 — foto/bukti di riwayat diambil lewat
     // /api/img/:hash (hash disertakan; bytes tetap ada untuk data lama).
     return sendJson(res, 200, {
-      warga: withWargaHash(warga),
+      warga: await attachSpecialBalance(withWargaHash(warga)),
       orders: orders.map(function (o) { return orderWithHash(o, false); }),
       topups: topups.map(function (t) { return { ...t, proofHash: imgHash(t.proof) }; }),
       totalSpent,
@@ -1890,6 +2133,16 @@ async function handleApi(req, res, pathname, query) {
     }
     const warga = await qOne('SELECT * FROM warga WHERE id = ?', [wargaId]);
     if (!warga) return sendJson(res, 404, { ok: false, error: 'Warga tidak ditemukan' });
+    // FITUR: Aturan saldo 2026-12-21 — minimal top-up (pengaturan Admin,
+    // default Rp50.000; 0 = tanpa minimal) supaya dana yang masuk cukup
+    // untuk diputar, bukan top-up pas-pasan sesaat sebelum belanja.
+    const settings = await getSettings();
+    if (settings.minTopup > 0 && amount < settings.minTopup) {
+      return sendJson(res, 400, {
+        ok: false,
+        error: 'Minimal top-up Rp' + Number(settings.minTopup).toLocaleString('id-ID') + '.',
+      });
+    }
     const pending = await qOne(
       "SELECT id FROM topups WHERE wargaId = ? AND status = 'pending' LIMIT 1",
       [wargaId]
@@ -1933,10 +2186,15 @@ async function handleApi(req, res, pathname, query) {
     if (topup.status !== 'pending') {
       return sendError(res, 400, 'Top-up sudah diproses sebelumnya');
     }
-    // FITUR: Approve top-up menambah saldo warga (atomik)
+    // FITUR: Approve top-up menambah saldo warga (atomik) + membuat lot
+    // saldo sebesar nominalnya: harga spesial berlaku selama masa berlaku
+    // (pengaturan Admin, default 30 hari) sejak persetujuan ini; mengubah
+    // pengaturan hanya memengaruhi top-up berikutnya.
+    const settings = await getSettings();
     await withTransaction(async (tx) => {
       await run("UPDATE topups SET status='approved' WHERE id=?", [id], tx);
       await run('UPDATE warga SET balance = balance + ? WHERE id = ?', [topup.amount, topup.wargaId], tx);
+      await createBalanceLot(topup.wargaId, topup.amount, settings.specialPriceDays, tx);
     });
     return sendJson(res, 200, await qOne('SELECT * FROM topups WHERE id = ?', [id]));
   }
@@ -1958,7 +2216,12 @@ async function handleApi(req, res, pathname, query) {
   if (balanceMatch && req.method === 'GET') {
     const warga = await qOne('SELECT balance FROM warga WHERE id = ?', [Number(balanceMatch[1])]);
     if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
-    return sendJson(res, 200, { balance: warga.balance });
+    const info = await specialBalanceInfo(Number(balanceMatch[1]));
+    return sendJson(res, 200, {
+      balance: warga.balance,
+      specialBalance: info.specialBalance,
+      specialExpiresAt: info.specialExpiresAt,
+    });
   }
   // FITUR: Status top-up warga — untuk menyembunyikan form bila ada pending
   const topupStatusMatch = pathname.match(/^\/api\/warga\/(\d+)\/topup-status$/);
@@ -2005,9 +2268,14 @@ async function handleApi(req, res, pathname, query) {
       return sendJson(res, 403, { ok: false, error: 'Akun belum disetujui admin, belum bisa belanja' });
     }
 
-    // Hitung harga + cek stok (pakai harga spesial bila bayar pakai saldo)
-    const items = [];
-    let subtotal = 0;
+    // Hitung harga + cek stok. Dua total dihitung: harga spesial saldo
+    // dan harga normal. FITUR: Aturan saldo 2026-12-21 — bayar saldo
+    // memakai harga spesial untuk SELURUH pesanan hanya bila saldo
+    // spesial (lot belum kedaluwarsa) >= total harga spesial; bila
+    // kurang, seluruhnya harga normal (tanpa campur).
+    const rawItems = [];
+    let specialSubtotal = 0;
+    let normalSubtotal = 0;
     for (const it of itemsReq) {
       const productId = toInt(it.productId);
       const qty = toInt(it.qty);
@@ -2024,8 +2292,27 @@ async function handleApi(req, res, pathname, query) {
       if (product.stock < qty) {
         return sendJson(res, 400, { ok: false, error: `Stok "${product.name}" tidak cukup (tersisa ${product.stock})` });
       }
-      const unitPrice = (payment === 'saldo' && product.specialPrice !== null && product.specialPrice !== undefined)
+      const specialPrice = (product.specialPrice !== null && product.specialPrice !== undefined)
         ? product.specialPrice : product.price;
+      rawItems.push({ product, qty, specialPrice });
+      specialSubtotal += specialPrice * qty;
+      normalSubtotal += product.price * qty;
+    }
+
+    // FITUR: Ongkir — ambil di toko gratis; antar = deliveryFee,
+    // kecuali bayar saldo dan freeShippingBalance=1 → gratis (tidak
+    // berubah oleh aturan saldo spesial).
+    let deliveryFee = 0;
+    if (method === 'antar') {
+      deliveryFee = (payment === 'saldo' && settings.freeShippingBalance === 1)
+        ? 0 : settings.deliveryFee;
+    }
+    let useSpecialPrice = false;
+    if (payment === 'saldo') {
+      const info = await specialBalanceInfo(wargaId);
+      useSpecialPrice = info.specialBalance >= specialSubtotal + deliveryFee;
+    }
+    const items = rawItems.map(function (r) {
       // FITUR: Skala 2026-11-14 — snapshot pesanan menyimpan HASH foto saja
       // (bukan bytes penuh): fotonya diambil klien lewat /api/img/:hash dari
       // tabel images (sudah terdaftar saat barang dibuat/diubah + backfill).
@@ -2037,36 +2324,36 @@ async function handleApi(req, res, pathname, query) {
       // terkini). Field ini HANYA untuk server: semua respons pesanan
       // membuangnya (orderWithHash/stripOrderCost) agar tidak bocor ke
       // warga. Pesanan lama tanpa costPrice = keuntungan baris itu belum
-      // terhitung.
-      items.push({
-        productId, name: product.name, qty, price: unitPrice,
-        costPrice: (product.cost_price === undefined ? null : product.cost_price),
-        imageHash: imgHash(product.image),
-      });
-      subtotal += unitPrice * qty;
-    }
-
-    // FITUR: Ongkir — ambil di toko gratis; antar = deliveryFee,
-    // kecuali bayar saldo dan freeShippingBalance=1 → gratis
-    let deliveryFee = 0;
-    if (method === 'antar') {
-      deliveryFee = (payment === 'saldo' && settings.freeShippingBalance === 1)
-        ? 0 : settings.deliveryFee;
-    }
+      // terhitung. Harga snapshot = harga yang benar-benar dibayar
+      // (spesial/normal menurut aturan saldo di atas).
+      return {
+        productId: r.product.id, name: r.product.name, qty: r.qty,
+        price: useSpecialPrice ? r.specialPrice : r.product.price,
+        costPrice: (r.product.cost_price === undefined ? null : r.product.cost_price),
+        imageHash: imgHash(r.product.image),
+      };
+    });
+    const subtotal = useSpecialPrice ? specialSubtotal : normalSubtotal;
     const total = subtotal + deliveryFee;
 
     if (payment === 'saldo' && warga.balance < total) {
       return sendJson(res, 400, { ok: false, error: 'Saldo tidak cukup untuk pesanan ini' });
     }
 
-    // Simpan pesanan + kurangi stok + kurangi saldo (atomik)
+    // Simpan pesanan + kurangi stok + kurangi saldo + konsumsi lot (atomik)
     let orderId;
     await withTransaction(async (tx) => {
+      let consumption = null;
+      if (payment === 'saldo') {
+        consumption = await consumeBalanceLots(wargaId, total, tx);
+      }
       const info = await run(
         'INSERT INTO orders (wargaId, wargaName, items, subtotal, deliveryFee, total, ' +
-        "payment, method, slot, note, status, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'baru', ?)",
+        "payment, method, slot, note, status, createdAt, balance_lot_consumption) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'baru', ?, ?)",
         [wargaId, warga.name, JSON.stringify(items), subtotal, deliveryFee, total,
-          payment, method, slot, note, nowIso()],
+          payment, method, slot, note, nowIso(),
+          consumption ? JSON.stringify(consumption) : null],
         tx
       );
       orderId = numId(info.lastInsertRowid);
@@ -2160,8 +2447,11 @@ async function handleApi(req, res, pathname, query) {
       }
       return sendJson(res, 400, { ok: false, error: `Pesanan berstatus "${order.status}", tidak bisa dibatalkan` });
     }
-    // Kembalikan stok + kembalikan saldo bila bayar pakai saldo (atomik)
+    // Kembalikan stok + saldo + lot bila bayar pakai saldo (atomik).
+    // Lot kembali persis seperti semula dari rincian konsumsi; pesanan
+    // lama tanpa rincian kembali sebagai lot baru masa berlaku penuh.
     const items = JSON.parse(order.items);
+    const settings = await getSettings();
     await withTransaction(async (tx) => {
       await run("UPDATE orders SET status='dibatalkan' WHERE id=?", [id], tx);
       for (const it of items) {
@@ -2169,6 +2459,10 @@ async function handleApi(req, res, pathname, query) {
       }
       if (order.payment === 'saldo') {
         await run('UPDATE warga SET balance = balance + ? WHERE id = ?', [order.total, order.wargaId], tx);
+        await restoreBalanceLots(
+          order.wargaId, order.balance_lot_consumption, order.total,
+          settings.specialPriceDays, tx
+        );
       }
     });
     const updated = await qOne('SELECT * FROM orders WHERE id = ?', [id]);
@@ -2263,8 +2557,10 @@ async function handleApi(req, res, pathname, query) {
   // boleh sesi kasir (pegawai, lihat kasirAllowed); harga modal per baris
   // hanya dikirim ke sesi Admin, TIDAK PERNAH ke sesi kasir.
   // Harga SELALU diambil dari database server (klien hanya mengirim
-  // productId + qty): tunai/QRIS memakai harga biasa, saldo warga memakai
-  // harga spesial saldo bila ada. Snapshot per baris (nama, harga
+  // productId + qty): tunai/QRIS memakai harga biasa; saldo warga memakai
+  // harga spesial hanya bila saldo spesialnya (lot belum kedaluwarsa)
+  // menutup total harga spesial, selain itu harga normal (aturan saldo).
+  // Snapshot per baris (nama, harga
   // dikenakan, harga modal, hash foto) disimpan di sale_items supaya
   // riwayat + keuntungan tidak berubah walau barang diubah admin.
   function saleOut(sale, items, wargaName, includeCost) {
@@ -2311,8 +2607,23 @@ async function handleApi(req, res, pathname, query) {
       }
       qtyByProduct.set(productId, (qtyByProduct.get(productId) || 0) + qty);
     }
-    const lines = [];
-    let total = 0;
+    // FITUR: Aturan saldo 2026-12-21 — warga pembayar saldo dimuat lebih
+    // dulu supaya kelayakan harga spesial (saldo spesial lot belum
+    // kedaluwarsa >= total harga spesial) menentukan harga seluruh
+    // penjualan, sama persis dengan pesanan online.
+    let warga = null;
+    if (paymentMethod === 'saldo') {
+      const wargaId = toInt(b.wargaId);
+      if (!wargaId) return sendJson(res, 400, { ok: false, error: 'Pilih warga yang membayar pakai saldo' });
+      warga = await qOne('SELECT * FROM warga WHERE id = ?', [wargaId]);
+      if (!warga) return sendJson(res, 404, { ok: false, error: 'Warga tidak ditemukan' });
+      if (warga.status !== 'approved') {
+        return sendJson(res, 403, { ok: false, error: 'Akun warga belum disetujui admin' });
+      }
+    }
+    const rawLines = [];
+    let specialTotal = 0;
+    let normalTotal = 0;
     for (const [productId, qty] of qtyByProduct) {
       const product = await qOne('SELECT * FROM products WHERE id = ?', [productId]);
       if (!product) {
@@ -2324,16 +2635,26 @@ async function handleApi(req, res, pathname, query) {
       if (product.stock < qty) {
         return sendJson(res, 400, { ok: false, error: `Stok "${product.name}" tidak cukup (tersisa ${product.stock})` });
       }
-      const unitPrice = (paymentMethod === 'saldo' && product.specialPrice !== null && product.specialPrice !== undefined)
+      const specialPrice = (product.specialPrice !== null && product.specialPrice !== undefined)
         ? product.specialPrice : product.price;
-      lines.push({
-        productId, name: product.name, price: unitPrice,
-        costPrice: (product.cost_price === undefined ? null : product.cost_price),
-        qty, imageHash: imgHash(product.image),
-      });
-      total += unitPrice * qty;
+      rawLines.push({ product, qty, specialPrice });
+      specialTotal += specialPrice * qty;
+      normalTotal += product.price * qty;
     }
-    let warga = null;
+    let useSpecialPrice = false;
+    if (paymentMethod === 'saldo') {
+      const info = await specialBalanceInfo(warga.id);
+      useSpecialPrice = info.specialBalance >= specialTotal;
+    }
+    const lines = rawLines.map(function (r) {
+      return {
+        productId: r.product.id, name: r.product.name,
+        price: useSpecialPrice ? r.specialPrice : r.product.price,
+        costPrice: (r.product.cost_price === undefined ? null : r.product.cost_price),
+        qty: r.qty, imageHash: imgHash(r.product.image),
+      };
+    });
+    const total = useSpecialPrice ? specialTotal : normalTotal;
     let paidAmount = null;
     let changeAmount = null;
     if (paymentMethod === 'tunai') {
@@ -2343,25 +2664,21 @@ async function handleApi(req, res, pathname, query) {
       }
       changeAmount = paidAmount - total;
     }
-    if (paymentMethod === 'saldo') {
-      const wargaId = toInt(b.wargaId);
-      if (!wargaId) return sendJson(res, 400, { ok: false, error: 'Pilih warga yang membayar pakai saldo' });
-      warga = await qOne('SELECT * FROM warga WHERE id = ?', [wargaId]);
-      if (!warga) return sendJson(res, 404, { ok: false, error: 'Warga tidak ditemukan' });
-      if (warga.status !== 'approved') {
-        return sendJson(res, 403, { ok: false, error: 'Akun warga belum disetujui admin' });
-      }
-      if (warga.balance < total) {
-        return sendJson(res, 400, { ok: false, error: 'Saldo warga tidak cukup untuk penjualan ini' });
-      }
+    if (paymentMethod === 'saldo' && warga.balance < total) {
+      return sendJson(res, 400, { ok: false, error: 'Saldo warga tidak cukup untuk penjualan ini' });
     }
-    // Simpan penjualan + barisnya + kurangi stok (+ potong saldo) atomik.
+    // Simpan penjualan + barisnya + kurangi stok (+ potong saldo + lot) atomik.
     let saleId;
     await withTransaction(async (tx) => {
+      let consumption = null;
+      if (paymentMethod === 'saldo') {
+        consumption = await consumeBalanceLots(warga.id, total, tx);
+      }
       const info = await run(
-        'INSERT INTO sales (payment_method, warga_id, total, paid_amount, change_amount, status, created_at) ' +
-        "VALUES (?, ?, ?, ?, ?, 'selesai', ?)",
-        [paymentMethod, warga ? warga.id : null, total, paidAmount, changeAmount, nowIso()],
+        'INSERT INTO sales (payment_method, warga_id, total, paid_amount, change_amount, status, created_at, balance_lot_consumption) ' +
+        "VALUES (?, ?, ?, ?, ?, 'selesai', ?, ?)",
+        [paymentMethod, warga ? warga.id : null, total, paidAmount, changeAmount, nowIso(),
+          consumption ? JSON.stringify(consumption) : null],
         tx
       );
       saleId = numId(info.lastInsertRowid);
@@ -2381,11 +2698,17 @@ async function handleApi(req, res, pathname, query) {
     const sale = await qOne('SELECT * FROM sales WHERE id = ?', [saleId]);
     const saleItems = await q('SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id ASC', [saleId]);
     let wargaBalance = null;
+    let wargaSpecialBalance = null;
     if (warga) {
       const w2 = await qOne('SELECT balance FROM warga WHERE id = ?', [warga.id]);
       wargaBalance = w2 ? w2.balance : null;
+      wargaSpecialBalance = (await specialBalanceInfo(warga.id)).specialBalance;
     }
-    return sendJson(res, 201, { ok: true, sale: saleOut(sale, saleItems, warga ? warga.name : null, await requireAdmin(req)), wargaBalance });
+    return sendJson(res, 201, {
+      ok: true,
+      sale: saleOut(sale, saleItems, warga ? warga.name : null, await requireAdmin(req)),
+      wargaBalance, wargaSpecialBalance,
+    });
   }
 
   // FITUR: Riwayat penjualan kasir per tanggal (hari kalender WIB).
@@ -2437,6 +2760,7 @@ async function handleApi(req, res, pathname, query) {
       return sendJson(res, 400, { ok: false, error: 'Penjualan sudah dibatalkan sebelumnya' });
     }
     const items = await q('SELECT * FROM sale_items WHERE sale_id = ?', [id]);
+    const settings = await getSettings();
     await withTransaction(async (tx) => {
       await run("UPDATE sales SET status='batal' WHERE id=?", [id], tx);
       for (const it of items) {
@@ -2444,6 +2768,12 @@ async function handleApi(req, res, pathname, query) {
       }
       if (sale.payment_method === 'saldo' && sale.warga_id) {
         await run('UPDATE warga SET balance = balance + ? WHERE id = ?', [sale.total, sale.warga_id], tx);
+        // Lot kembali persis dari rincian konsumsi; penjualan lama tanpa
+        // rincian kembali sebagai lot baru masa berlaku penuh.
+        await restoreBalanceLots(
+          sale.warga_id, sale.balance_lot_consumption, sale.total,
+          settings.specialPriceDays, tx
+        );
       }
     });
     const updated = await qOne(
