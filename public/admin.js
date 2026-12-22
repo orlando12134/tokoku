@@ -835,7 +835,10 @@ function adminProductListHtml() {
       // Admin bila sudah diisi (penanda barang bisa di-scan di kasir).
       (p.barcode ? '<br><span class="muted">Barcode: ' + esc(p.barcode) + '</span>' : '') + '</p>' +
       '<div class="row"><button type="button" class="btn btn-secondary btn-small" onclick="editProduct(' + p.id + ')">Ubah</button>' +
-      '<button type="button" class="btn btn-secondary btn-small" onclick="toggleProductVisible(' + p.id + ',' + (p.visible === 0 || p.visible === false ? 1 : 0) + ')">' + (p.visible === 0 || p.visible === false ? 'Tampilkan' : 'Sembunyikan') + '</button></div></div>';
+      '<button type="button" class="btn btn-secondary btn-small" onclick="toggleProductVisible(' + p.id + ',' + (p.visible === 0 || p.visible === false ? 1 : 0) + ')">' + (p.visible === 0 || p.visible === false ? 'Tampilkan' : 'Sembunyikan') + '</button>' +
+      // FITUR: Hapus barang permanen 2026-12-22 — tombol Hapus merah,
+      // beda jelas dari Sembunyikan; selalu lewat modal konfirmasi.
+      '<button type="button" class="btn btn-danger btn-small" onclick="confirmDeleteProduct(' + p.id + ')">Hapus</button></div></div>';
   }).join('');
 }
 function updateAdminProductList() {
@@ -982,6 +985,40 @@ function scanProductBarcode() {
 async function toggleProductVisible(id, visible) {
   try { await api('/products/' + id, { method: 'PUT', body: { visible: visible } }); toast(visible ? 'Barang ditampilkan.' : 'Barang disembunyikan.'); render(); }
   catch (err) { toast('Gagal mengubah barang: ' + err.message, false); }
+}
+// FITUR: Hapus barang permanen 2026-12-22 — konfirmasi modal custom
+// (bukan confirm bawaan) menyebut nama + sisa stok + peringatan tidak
+// bisa dikembalikan. Pesanan/penjualan lama aman karena snapshot.
+function confirmDeleteProduct(id) {
+  var p = findProduct(id);
+  if (!p) { toast('Barang tidak ditemukan. Daftar dimuat ulang.', false); render(); return; }
+  openConfirmModal({
+    title: 'Hapus barang?',
+    message: 'Barang "' + p.name + '" (sisa stok ' + p.stock + ') akan dihapus permanen dan tidak bisa dikembalikan. ' +
+      'Pesanan dan penjualan lama tetap tersimpan. ' +
+      'Kalau hanya ingin menyembunyikan sementara dari warga, pakai tombol Sembunyikan.',
+    confirmText: 'Ya, hapus',
+    cancelText: 'Batal',
+    onConfirm: function () { return deleteProduct(id, p.name); }
+  });
+}
+async function deleteProduct(id, name) {
+  try {
+    await api('/admin/products/' + id, { method: 'DELETE' });
+    // Barang yang sedang diedit ikut terhapus: bersihkan form/draft
+    // supaya tidak menyimpan perubahan ke barang yang sudah tidak ada.
+    // Draft barang lain / +Barang tidak diganggu (render memulihkannya).
+    var draft = loadProductDraft();
+    if (Number(productEditId) === Number(id) || (draft && Number(draft.productEditId) === Number(id))) {
+      productEditId = null;
+      pendingProductImage = null;
+      clearProductDraft();
+    }
+    // Keranjang kasir Admin jangan menyimpan barang yang sudah dihapus.
+    if (kasirCart && kasirCart[id]) delete kasirCart[id];
+    toast('Barang "' + name + '" berhasil dihapus.');
+    render();
+  } catch (err) { toast('Gagal menghapus barang: ' + err.message, false); }
 }
 async function submitProduct(e) {
   e.preventDefault();
