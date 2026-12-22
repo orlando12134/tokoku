@@ -254,6 +254,9 @@ function adminProtected(pathname, method) {
   // pernah menyertakan harga modal.
   if (pathname === '/api/admin/products' && method === 'GET') return true;
   if (pathname === '/api/admin/products/lite' && method === 'GET') return true;
+  // FITUR: Hapus barang permanen 2026-12-22 — hapus barang hanya Admin;
+  // sesi kasir tidak termasuk kasirAllowed sehingga ikut ditolak 401.
+  if (/^\/api\/admin\/products\/\d+$/.test(pathname) && method === 'DELETE') return true;
   if (pathname === '/api/sales' && (method === 'GET' || method === 'POST')) return true;
   if (/^\/api\/sales\/\d+\/cancel$/.test(pathname) && method === 'POST') return true;
   if (/^\/api\/sales\/\d+\/struk$/.test(pathname) && method === 'GET') return true;
@@ -1877,6 +1880,40 @@ async function handleApi(req, res, pathname, query) {
     if (b.image) await storeImage(String(b.image));
     return sendJson(res, 200, adminProduct(await qOne('SELECT * FROM products WHERE id = ?', [id]), false));
   }
+  // FITUR: Hapus barang permanen 2026-12-22 — tombol Hapus di daftar
+  // Barang Admin (wajib sesi Admin, lihat adminProtected; sesi kasir
+  // ditolak 401). Hanya baris produk yang dihapus: gambar di tabel
+  // images SENGAJA dibiarkan karena snapshot pesanan/penjualan lama
+  // menunjuk fotonya lewat imageHash, jadi riwayat/struk tetap tampil.
+  // Barcode barang terhapus otomatis bebas dipakai barang lain
+  // (keunikan barcode dicek terhadap baris produk yang masih ada).
+  const productDeleteMatch = pathname.match(/^\/api\/admin\/products\/(\d+)$/);
+  if (productDeleteMatch && req.method === 'DELETE') {
+    const id = Number(productDeleteMatch[1]);
+    const existing = await qOne('SELECT id, name FROM products WHERE id = ?', [id]);
+    if (!existing) return sendError(res, 404, 'Barang tidak ditemukan');
+    // Barang yang masih ada di pesanan belum selesai (Baru/Diproses/
+    // Sedang diantar) tidak boleh dihapus: pesanan itu masih harus
+    // disiapkan/diantar dari stok barang ini. Pesanan Selesai/Dibatalkan
+    // tidak menghalangi (snapshot-nya tetap utuh setelah barang dihapus).
+    const openOrders = await q(
+      "SELECT id, status, items FROM orders WHERE status IN ('baru', 'diproses', 'diantar') ORDER BY id ASC"
+    );
+    const statusLabel = { baru: 'Baru', diproses: 'Diproses', diantar: 'Sedang diantar' };
+    for (const o of openOrders) {
+      const inOrder = parseOrderItems(o.items).some(function (it) {
+        return Number(it.productId) === id;
+      });
+      if (inOrder) {
+        return sendError(res, 400,
+          'Barang "' + existing.name + '" masih ada di pesanan #' + o.id +
+          ' yang belum selesai (status ' + (statusLabel[o.status] || o.status) + '). ' +
+          'Selesaikan atau batalkan pesanan itu dulu, baru barang bisa dihapus.');
+      }
+    }
+    await run('DELETE FROM products WHERE id = ?', [id]);
+    return sendJson(res, 200, { ok: true, deleted: { id: existing.id, name: existing.name } });
+  }
 
   // ---- Registrasi & login warga --------------------------------------------
   // FITUR: Registrasi — phone unik; bila sudah terdaftar kembalikan akun lama
@@ -2284,7 +2321,9 @@ async function handleApi(req, res, pathname, query) {
       }
       const product = await qOne('SELECT * FROM products WHERE id = ?', [productId]);
       if (!product) {
-        return sendJson(res, 400, { ok: false, error: 'Ada barang yang tidak ditemukan' });
+        // FITUR: Hapus barang permanen — barang di keranjang warga bisa
+        // sudah dihapus Admin; tolak rapi dengan pesan jelas (bukan 500).
+        return sendJson(res, 400, { ok: false, error: 'Ada barang di keranjang yang sudah tidak tersedia (mungkin sudah dihapus toko). Hapus barang itu dari keranjang, lalu coba lagi.' });
       }
       if (product.visible === 0) {
         return sendJson(res, 400, { ok: false, error: `Barang "${product.name}" sedang tidak tersedia` });
@@ -2627,7 +2666,9 @@ async function handleApi(req, res, pathname, query) {
     for (const [productId, qty] of qtyByProduct) {
       const product = await qOne('SELECT * FROM products WHERE id = ?', [productId]);
       if (!product) {
-        return sendJson(res, 400, { ok: false, error: 'Ada barang yang tidak ditemukan' });
+        // FITUR: Hapus barang permanen — barang di keranjang kasir bisa
+        // sudah dihapus Admin; tolak rapi dengan pesan jelas (bukan 500).
+        return sendJson(res, 400, { ok: false, error: 'Ada barang di keranjang kasir yang sudah tidak ada (mungkin sudah dihapus). Hapus barang itu dari keranjang, lalu coba lagi.' });
       }
       // Barang tersembunyi (visible=0) TETAP boleh dijual di kasir: itu
       // keputusan Admin di toko fisik, beda dengan pesanan online warga

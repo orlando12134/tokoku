@@ -343,3 +343,11 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Admin melihat saldo + saldo spesial tiap warga di daftar Warga dan riwayat transaksi; kasir (Admin + aplikasi kasir) menampilkan saldo spesial warga terpilih, harga grid mengikuti kelayakannya, dan peringatan bila harga normal berlaku
 - [x] Saldo warga yang sudah ada sebelum aturan ini mendapat masa berlaku penuh sejak aturan dipasang (tidak ada yang dirugikan, saldo tidak berubah)
 - [x] Batal pesanan/penjualan saldo mengembalikan saldo beserta masa berlaku harga spesialnya persis seperti semula
+
+## Hapus barang permanen di menu Barang Admin (2026-12-22)
+- [x] Tiap barang di daftar menu Barang Admin (termasuk hasil pencarian dan barang tersembunyi) punya tombol merah "Hapus", beda jelas dari tombol Sembunyikan
+- [x] Klik Hapus membuka konfirmasi yang menyebut nama barang + sisa stok + peringatan terhapus permanen dan tidak bisa dikembalikan, dengan tombol "Ya, hapus" dan "Batal"; setelah terhapus daftar dan jumlah barang terbarui dan muncul pemberitahuan sukses
+- [x] Barang yang masih ada di pesanan belum selesai (Baru/Diproses/Sedang diantar) tidak bisa dihapus — ditolak dengan pesan menyebut pesanan itu harus selesai/dibatalkan dulu; barang di pesanan Selesai/Dibatalkan boleh dihapus
+- [x] Pesanan/penjualan lama, struk, foto snapshot, dan keuntungan tetap tampil benar setelah barang dihapus (riwayat memakai snapshot nama/harga/foto)
+- [x] Barcode barang yang terhapus bebas dipakai barang lain; keranjang warga/kasir yang berisi barang terhapus ditolak saat checkout dengan pesan jelas
+- [x] Menghapus barang yang sedang diedit membersihkan form/draft; draft barang lain tidak terganggu
