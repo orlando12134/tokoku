@@ -351,3 +351,9 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Pesanan/penjualan lama, struk, foto snapshot, dan keuntungan tetap tampil benar setelah barang dihapus (riwayat memakai snapshot nama/harga/foto)
 - [x] Barcode barang yang terhapus bebas dipakai barang lain; keranjang warga/kasir yang berisi barang terhapus ditolak saat checkout dengan pesan jelas
 - [x] Menghapus barang yang sedang diedit membersihkan form/draft; draft barang lain tidak terganggu
+
+## Performa daftar barang: hash foto tersimpan (2026-12-23)
+- [x] Daftar barang (warga/Admin/kasir) tidak lagi membaca ulang semua foto dari database setiap pembaruan/polling — server hanya membaca data barang + kode foto, foto tetap diambil sekali lalu tersimpan di cache HP seperti sebelumnya
+- [x] Foto katalog, Admin, kasir, pesanan, struk, dan chat tampil persis seperti sebelumnya; alamat foto tidak berubah sehingga foto yang sudah tersimpan di HP warga tidak diunduh ulang
+- [x] Daftar warga, top-up menunggu, thread/pesan chat, dan login warga (yang dipolling) juga tidak lagi membawa bytes foto/bukti — cukup kode fotonya
+- [x] Tidak ada data yang dihapus/diubah selain kolom kode foto baru yang diisi otomatis sekali jalan saat server start pertama sesudah perbaikan ini

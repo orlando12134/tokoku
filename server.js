@@ -527,8 +527,11 @@ async function wargaLoginOut(warga) {
   // terdekat ikut dikirim supaya katalog/keranjang/Akun warga bisa
   // menampilkan harga yang benar tanpa endpoint baru.
   const info = await specialBalanceInfo(warga.id);
+  const clean = { ...warga };
+  delete clean.photo; // bytes foto tidak dikirim; klien pakai photoHash
+  delete clean.photo_hash; // kolom internal server
   return {
-    ...warga, photoHash: imgHash(warga.photo),
+    ...clean, photoHash: warga.photo_hash || imgHash(warga.photo),
     passkeyEnabled: !!(pk && Number(pk.c) > 0),
     specialBalance: info.specialBalance,
     specialExpiresAt: info.specialExpiresAt,
@@ -618,8 +621,21 @@ async function listKasirPasskeys() {
 // sama); null bila tidak ada gambar. Endpoint lite mengembalikan hash
 // sebagai pengganti bytes base64 sehingga daftar hanya beberapa KB;
 // klien mengunduh gambar penuh sekali per sesi dan menyimpannya di cache
-// menurut hash. Tidak ada perubahan skema DB dan tidak ada data yang
-// diubah (snapshot pesanan tetap menyimpan gambar penuh di DB).
+// menurut hash.
+// FITUR: Performa daftar barang 2026-12-23 — hash itu kini DISIMPAN di
+// kolom tersendiri (products.image_hash, warga.photo_hash,
+// topups.proof_hash, messages.image_hash; aditif + backfill sekali
+// jalan di initDb, nilai hash PERSIS sama seperti hitungan lama supaya
+// URL /api/img/<hash> dan cache foto di HP warga tetap berlaku).
+// Sebelumnya query daftar membaca kolom image/photo/proof (total belasan
+// MB foto) dari Turso hanya untuk menghitung hash, padahal bytes-nya
+// tidak dikirim — /api/products/lite 13,8 KB butuh ~5 detik dan polling
+// 10 detik mengulang beban itu. Sekarang SEMUA query daftar/polling
+// memakai SELECT kolom eksplisit TANPA kolom gambar; kolom gambar hanya
+// dibaca endpoint full yang memang mengembalikan bytes-nya (klien saat
+// ini selalu memakai lite) dan saat backfill sekali jalan. JANGAN
+// kembalikan SELECT * di jalur daftar: kolom gambar besar akan ikut
+// terbaca lagi dan daftar jadi lambat seiring katalog membesar.
 function imgHash(s) {
   if (!s) return null;
   try { return crypto.createHash('md5').update(String(s)).digest('hex').slice(0, 12); }
@@ -632,12 +648,24 @@ function imgHash(s) {
 // memakai publicProduct yang TIDAK PERNAH menyertakan harga modal dalam
 // bentuk apa pun. Jangan kembalikan baris produk mentah (SELECT *) ke
 // klien — kolom baru apa pun akan ikut bocor.
+// Daftar kolom eksplisit per jalur (tanpa kolom gambar besar).
+const PRODUCT_COLS = 'id, name, price, specialPrice, stock, category, visible, image_hash';
+const PRODUCT_COLS_ADMIN = PRODUCT_COLS + ', cost_price, barcode';
+const PRODUCT_COLS_KASIR = PRODUCT_COLS + ', barcode';
+const WARGA_COLS = 'id, name, phone, blok, houseNo, status, rejectReason, balance, photo_hash, createdAt';
+const TOPUP_COLS = 'id, wargaId, amount, method, status, rejectReason, proof_hash, createdAt';
+const MESSAGE_COLS_LITE = 'id, wargaId, sender, text, image_hash, createdAt, readByAdmin, readByWarga';
+const ORDER_COLS = 'id, wargaId, wargaName, items, subtotal, deliveryFee, total, payment, method, slot, note, status, createdAt';
+const SALE_COLS = 'id, payment_method, warga_id, total, paid_amount, change_amount, status, created_at';
+const SALE_ITEM_COLS = 'id, sale_id, product_id, name, price, cost_price, qty, image_hash';
 function publicProduct(p, lite) {
   if (!p) return p;
   const out = {
     id: p.id, name: p.name, price: p.price, specialPrice: p.specialPrice,
     stock: p.stock, category: p.category, visible: p.visible,
-    imageHash: imgHash(p.image),
+    // Hash dari kolom image_hash; imgHash(p.image) hanya cadangan untuk
+    // baris full lama yang kebetulan membawa bytes-nya.
+    imageHash: p.image_hash || imgHash(p.image),
   };
   if (!lite) out.image = p.image || null;
   return out;
@@ -688,9 +716,30 @@ async function storeImage(dataUrl, ex) {
   await run('INSERT OR IGNORE INTO images (hash, data) VALUES (?, ?)', [h, String(dataUrl)], ex || null);
   return h;
 }
+// Warga tanpa bytes foto (daftar lite, login, profil, approve/reject):
+// photoHash dari kolom photo_hash, kolom internal tidak dikirim.
+function wargaOut(w) {
+  if (!w) return w;
+  const out = { ...w, photoHash: w.photo_hash || imgHash(w.photo) };
+  delete out.photo;
+  delete out.photo_hash;
+  return out;
+}
+// Warga full (endpoint lama yang memang mengembalikan bytes foto):
+// photo tetap disertakan, photoHash dari kolom.
 function withWargaHash(w) {
   if (!w) return w;
-  return { ...w, photoHash: imgHash(w.photo) };
+  const out = { ...w, photoHash: w.photo_hash || imgHash(w.photo) };
+  delete out.photo_hash;
+  return out;
+}
+// Top-up tanpa bytes bukti: proofHash dari kolom proof_hash.
+function topupOut(t) {
+  if (!t) return t;
+  const out = { ...t, proofHash: t.proof_hash || imgHash(t.proof) };
+  delete out.proof;
+  delete out.proof_hash;
+  return out;
 }
 // Item pesanan disimpan sebagai JSON string; lite mengganti image dengan
 // imageHash (tanpa bytes), full menambah imageHash di samping image.
@@ -991,6 +1040,19 @@ async function initDb() {
     await client.execute('ALTER TABLE sales ADD COLUMN balance_lot_consumption TEXT NULL');
   } catch { /* kolom balance_lot_consumption sudah ada */ }
 
+  // FITUR: Performa daftar barang 2026-12-23 — migrasi AMAN: kolom hash
+  // gambar aditif (nullable) supaya query daftar/polling tidak lagi
+  // membaca bytes foto dari database hanya untuk menghitung hash.
+  // Nilai hash sama persis dengan hitungan lama (md5 12 hex data URL).
+  for (const ddl of [
+    'ALTER TABLE products ADD COLUMN image_hash TEXT NULL',
+    'ALTER TABLE warga ADD COLUMN photo_hash TEXT NULL',
+    'ALTER TABLE topups ADD COLUMN proof_hash TEXT NULL',
+    'ALTER TABLE messages ADD COLUMN image_hash TEXT NULL',
+  ]) {
+    try { await client.execute(ddl); } catch { /* kolom hash sudah ada */ }
+  }
+
   // FITUR: Skala 2026-11-14 — backfill tabel images dari gambar yang sudah
   // ada (produk, foto warga, pesan chat, bukti top-up, snapshot pesanan).
   // Sekali saja (flag imagesBackfilled di settings); gambar baru masuk
@@ -1013,6 +1075,40 @@ async function initDb() {
       }
       await run("INSERT OR IGNORE INTO settings (key, value) VALUES ('imagesBackfilled', '1')");
     } catch (e) { console.error('Backfill images gagal:', e.message); }
+  }
+
+  // FITUR: Performa daftar barang 2026-12-23 — backfill kolom hash dari
+  // gambar yang sudah ada (produk, foto warga, bukti top-up, gambar
+  // chat). Sekali saja (flag imageHashColumnsBackfilled); hanya baris
+  // berfoto yang hash-nya masih NULL yang disentuh, data lain tidak
+  // diubah. Gambarnya sekalian didaftarkan ke tabel images (INSERT OR
+  // IGNORE) supaya /api/img/<hash> pasti bisa menyajikannya. Bila gagal
+  // di tengah jalan, flag tidak tersimpan dan backfill diulang saat
+  // start berikutnya. Gambar baru sesudah ini hash-nya ditulis endpoint
+  // tulis dalam transaksi yang sama dengan gambarnya.
+  const hashBackfilled = await qOne("SELECT value FROM settings WHERE key = 'imageHashColumnsBackfilled'");
+  if (!hashBackfilled) {
+    try {
+      const jobs = [
+        ['products', 'image', 'image_hash'],
+        ['warga', 'photo', 'photo_hash'],
+        ['topups', 'proof', 'proof_hash'],
+        ['messages', 'image', 'image_hash'],
+      ];
+      for (const [table, imgCol, hashCol] of jobs) {
+        const rows = await q(
+          'SELECT id, ' + imgCol + ' AS img FROM ' + table +
+          ' WHERE ' + imgCol + ' IS NOT NULL AND ' + hashCol + ' IS NULL'
+        );
+        for (const r of rows) {
+          const h = imgHash(r.img);
+          if (!h) continue;
+          await storeImage(r.img);
+          await run('UPDATE ' + table + ' SET ' + hashCol + ' = ? WHERE id = ?', [h, r.id]);
+        }
+      }
+      await run("INSERT OR IGNORE INTO settings (key, value) VALUES ('imageHashColumnsBackfilled', '1')");
+    } catch (e) { console.error('Backfill kolom hash gambar gagal:', e.message); }
   }
 
   // FITUR: Settings default — ongkir Rp2.000, gratis ongkir saldo mati, toko buka
@@ -1618,21 +1714,21 @@ async function handleApi(req, res, pathname, query) {
   // harga modal TIDAK pernah ikut.
   if (pathname === '/api/kasir/products/lite' && req.method === 'GET') {
     if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
-    const rows = await q('SELECT * FROM products ORDER BY name COLLATE NOCASE ASC');
+    const rows = await q('SELECT ' + PRODUCT_COLS_KASIR + ' FROM products ORDER BY name COLLATE NOCASE ASC');
     return sendJson(res, 200, rows.map(function (p) { return kasirProduct(p); }));
   }
   // Warga terverifikasi untuk pemilih pembayaran saldo: hanya field yang
   // dibutuhkan kasir (id, nama, saldo, saldo spesial, hash foto).
   if (pathname === '/api/kasir/warga/lite' && req.method === 'GET') {
     if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
-    const rows = await q("SELECT * FROM warga WHERE status = 'approved' ORDER BY name COLLATE NOCASE ASC, id ASC");
+    const rows = await q("SELECT id, name, balance, photo_hash FROM warga WHERE status = 'approved' ORDER BY name COLLATE NOCASE ASC, id ASC");
     const specialMap = await specialBalanceMap();
     return sendJson(res, 200, rows.map(function (w) {
       const info = specialMap[w.id] || { specialBalance: 0, specialExpiresAt: null };
       return {
         id: w.id, name: w.name, balance: w.balance,
         specialBalance: info.specialBalance, specialExpiresAt: info.specialExpiresAt,
-        photoHash: imgHash(w.photo),
+        photoHash: w.photo_hash || null,
       };
     }));
   }
@@ -1757,18 +1853,21 @@ async function handleApi(req, res, pathname, query) {
   // ---- Produk --------------------------------------------------------------
   // Katalog warga (publik): TIDAK PERNAH menyertakan harga modal.
   if (pathname === '/api/products' && req.method === 'GET') {
+    // Endpoint full lama: memang mengembalikan bytes foto, jadi kolom
+    // image dibaca di sini saja (klien saat ini selalu memakai lite).
     const rows = await q(
-      'SELECT * FROM products ORDER BY name COLLATE NOCASE ASC'
+      'SELECT ' + PRODUCT_COLS + ', image FROM products ORDER BY name COLLATE NOCASE ASC'
     );
     return sendJson(res, 200, rows.map(function (p) { return publicProduct(p, false); }));
   }
   // FITUR: Performa 2026-11-14 — daftar produk ringan tanpa bytes gambar
   // (dipakai refresh/polling; gambar diambil dari cache klien menurut
-  // imageHash). Kolom image tetap dibaca dari Turso untuk menghitung hash
-  // (transfer dalam region Singapura, cepat) tapi TIDAK dikirim ke klien.
+  // imageHash).
+  // FITUR: Performa daftar barang 2026-12-23 — kolom image TIDAK lagi
+  // dibaca dari database: imageHash diambil dari kolom image_hash.
   if (pathname === '/api/products/lite' && req.method === 'GET') {
     const rows = await q(
-      'SELECT * FROM products ORDER BY name COLLATE NOCASE ASC'
+      'SELECT ' + PRODUCT_COLS + ' FROM products ORDER BY name COLLATE NOCASE ASC'
     );
     return sendJson(res, 200, rows.map(function (p) { return publicProduct(p, true); }));
   }
@@ -1777,13 +1876,13 @@ async function handleApi(req, res, pathname, query) {
   // costPrice (harga modal) untuk form barang, kasir, dan keuntungan.
   if (pathname === '/api/admin/products' && req.method === 'GET') {
     const rows = await q(
-      'SELECT * FROM products ORDER BY name COLLATE NOCASE ASC'
+      'SELECT ' + PRODUCT_COLS_ADMIN + ', image FROM products ORDER BY name COLLATE NOCASE ASC'
     );
     return sendJson(res, 200, rows.map(function (p) { return adminProduct(p, false); }));
   }
   if (pathname === '/api/admin/products/lite' && req.method === 'GET') {
     const rows = await q(
-      'SELECT * FROM products ORDER BY name COLLATE NOCASE ASC'
+      'SELECT ' + PRODUCT_COLS_ADMIN + ' FROM products ORDER BY name COLLATE NOCASE ASC'
     );
     return sendJson(res, 200, rows.map(function (p) { return adminProduct(p, true); }));
   }
@@ -1810,27 +1909,37 @@ async function handleApi(req, res, pathname, query) {
       const owner = await barcodeOwner(barcode, 0);
       if (owner) return sendError(res, 400, 'Barcode sudah dipakai barang "' + owner.name + '". Satu barcode hanya untuk satu barang.');
     }
-    const info = await run(
-      'INSERT INTO products (name, price, specialPrice, stock, category, image, visible, cost_price, barcode) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [
-        String(b.name).trim(), toInt(b.price), special, stock,
-        b.category ? String(b.category) : '',
-        b.image ? String(b.image) : null,
-        b.visible === undefined ? 1 : (b.visible ? 1 : 0),
-        costPrice,
-        barcode,
-      ]
-    );
-    const row = await qOne('SELECT * FROM products WHERE id = ?', [numId(info.lastInsertRowid)]);
-    // FITUR: Skala 2026-11-14 — daftarkan foto ke tabel images (cache URL).
-    if (b.image) await storeImage(String(b.image));
+    // FITUR: Performa daftar barang 2026-12-23 — image_hash ditulis dalam
+    // transaksi yang sama dengan foto + pendaftaran ke tabel images,
+    // supaya daftar lite tidak pernah perlu membaca bytes foto.
+    let row;
+    await withTransaction(async (tx) => {
+      const info = await run(
+        'INSERT INTO products (name, price, specialPrice, stock, category, image, image_hash, visible, cost_price, barcode) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          String(b.name).trim(), toInt(b.price), special, stock,
+          b.category ? String(b.category) : '',
+          b.image ? String(b.image) : null,
+          b.image ? imgHash(String(b.image)) : null,
+          b.visible === undefined ? 1 : (b.visible ? 1 : 0),
+          costPrice,
+          barcode,
+        ],
+        tx
+      );
+      if (b.image) await storeImage(String(b.image), tx);
+      row = await qOne(
+        'SELECT ' + PRODUCT_COLS_ADMIN + ', image FROM products WHERE id = ?',
+        [numId(info.lastInsertRowid)], tx
+      );
+    });
     return sendJson(res, 201, adminProduct(row, false));
   }
   const productIdMatch = pathname.match(/^\/api\/products\/(\d+)$/);
   if (productIdMatch && req.method === 'PUT') {
     const id = Number(productIdMatch[1]);
-    const existing = await qOne('SELECT * FROM products WHERE id = ?', [id]);
+    const existing = await qOne('SELECT ' + PRODUCT_COLS_ADMIN + ' FROM products WHERE id = ?', [id]);
     if (!existing) return sendError(res, 404, 'Produk tidak ditemukan');
     const b = await readBody(req);
     const name = b.name !== undefined ? String(b.name).trim() : existing.name;
@@ -1864,21 +1973,33 @@ async function handleApi(req, res, pathname, query) {
       const owner = await barcodeOwner(barcode, id);
       if (owner) return sendError(res, 400, 'Barcode sudah dipakai barang "' + owner.name + '". Satu barcode hanya untuk satu barang.');
     }
-    await run(
-      'UPDATE products SET name=?, price=?, specialPrice=?, stock=?, category=?, image=?, visible=?, cost_price=?, barcode=? WHERE id=?',
-      [
+    // FITUR: Performa daftar barang 2026-12-23 — kolom image/image_hash
+    // hanya disentuh bila foto memang dikirim (baru/dihapus); ubah field
+    // lain tidak membaca/menulis ulang bytes foto. Foto baru: hash ikut
+    // diperbarui + didaftarkan ke tabel images dalam transaksi yang sama.
+    // Foto dihapus (image null/kosong): image dan image_hash jadi NULL.
+    let row;
+    await withTransaction(async (tx) => {
+      const sets = ['name=?', 'price=?', 'specialPrice=?', 'stock=?', 'category=?', 'visible=?', 'cost_price=?', 'barcode=?'];
+      const args = [
         name, price, special, stock,
         b.category !== undefined ? String(b.category) : existing.category,
-        b.image !== undefined ? (b.image ? String(b.image) : null) : existing.image,
         b.visible !== undefined ? (b.visible ? 1 : 0) : existing.visible,
         costPrice,
         barcode,
-        id,
-      ]
-    );
-    // FITUR: Skala 2026-11-14 — daftarkan foto baru ke tabel images.
-    if (b.image) await storeImage(String(b.image));
-    return sendJson(res, 200, adminProduct(await qOne('SELECT * FROM products WHERE id = ?', [id]), false));
+      ];
+      if (b.image !== undefined) {
+        sets.push('image=?', 'image_hash=?');
+        args.push(b.image ? String(b.image) : null, b.image ? imgHash(String(b.image)) : null);
+      }
+      args.push(id);
+      await run('UPDATE products SET ' + sets.join(', ') + ' WHERE id=?', args, tx);
+      if (b.image) await storeImage(String(b.image), tx);
+      row = await qOne(
+        'SELECT ' + PRODUCT_COLS_ADMIN + ', image FROM products WHERE id = ?', [id], tx
+      );
+    });
+    return sendJson(res, 200, adminProduct(row, false));
   }
   // FITUR: Hapus barang permanen 2026-12-22 — tombol Hapus di daftar
   // Barang Admin (wajib sesi Admin, lihat adminProtected; sesi kasir
@@ -1924,29 +2045,36 @@ async function handleApi(req, res, pathname, query) {
     const blok = String(b.blok || '').trim();
     const houseNo = String(b.houseNo || '').trim();
     if (!name || !phone) return sendError(res, 400, 'Nama dan nomor HP wajib diisi');
-    const existing = await qOne('SELECT * FROM warga WHERE phone = ?', [phone]);
+    const existing = await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE phone = ?', [phone]);
     if (existing) {
-      return sendJson(res, 200, { alreadyRegistered: true, warga: existing });
+      return sendJson(res, 200, { alreadyRegistered: true, warga: wargaOut(existing) });
     }
     // FITUR: Foto profil warga — snapshot data URL saat daftar (opsional)
+    // FITUR: Performa daftar barang 2026-12-23 — photo_hash ditulis dalam
+    // transaksi yang sama; respons tanpa bytes foto (klien pakai hash).
     const photo = b.photo ? String(b.photo) : null;
-    const info = await run(
-      'INSERT INTO warga (name, phone, blok, houseNo, status, balance, photo, createdAt) ' +
-      'VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
-      [name, phone, blok, houseNo, 'pending', photo, nowIso()]
-    );
-    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [numId(info.lastInsertRowid)]);
-    // FITUR: Skala 2026-11-14 — daftarkan foto profil ke tabel images.
-    if (photo) await storeImage(photo);
-    return sendJson(res, 201, { alreadyRegistered: false, warga });
+    let warga;
+    await withTransaction(async (tx) => {
+      const info = await run(
+        'INSERT INTO warga (name, phone, blok, houseNo, status, balance, photo, photo_hash, createdAt) ' +
+        'VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)',
+        [name, phone, blok, houseNo, 'pending', photo, photo ? imgHash(photo) : null, nowIso()],
+        tx
+      );
+      if (photo) await storeImage(photo, tx);
+      warga = await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE id = ?', [numId(info.lastInsertRowid)], tx);
+    });
+    return sendJson(res, 201, { alreadyRegistered: false, warga: wargaOut(warga) });
   }
   // FITUR: Login warga by phone
   if (pathname === '/api/login' && req.method === 'POST') {
     const b = await readBody(req);
     const phone = String(b.phone || '').trim();
     if (!phone) return sendError(res, 400, 'Nomor HP wajib diisi');
-    const warga = await qOne('SELECT * FROM warga WHERE phone = ?', [phone]);
+    const warga = await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE phone = ?', [phone]);
     // FITUR: Skala 2026-11-14 — foto profil diambil lewat /api/img/:hash.
+    // FITUR: Performa 2026-12-23 — login dipolling warga tiap 10 detik,
+    // jadi bytes foto tidak lagi dibaca/dikirim (cukup photoHash).
     // FITUR: Login sidik jari Warga — wargaLoginOut menambahkan
     // passkeyEnabled (status sidik jari untuk menu Akun).
     return sendJson(res, 200, { found: !!warga, warga: await wargaLoginOut(warga) });
@@ -1995,7 +2123,7 @@ async function handleApi(req, res, pathname, query) {
       // sign_count diperbarui tapi tidak ditolak bila 0 (authenticator
       // platform/HP sering selalu mengirim 0).
       await run('UPDATE warga_passkeys SET sign_count = ? WHERE credential_id = ?', [authData.signCount, row.credential_id]).catch(function () {});
-      const warga = await qOne('SELECT * FROM warga WHERE id = ?', [row.warga_id]);
+      const warga = await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE id = ?', [row.warga_id]);
       if (!warga) throw new Error('Warga tidak ditemukan');
       resetWargaLoginRate(ip);
       // Bentuk respons PERSIS sama dengan login nomor HP ({found, warga}).
@@ -2008,7 +2136,7 @@ async function handleApi(req, res, pathname, query) {
   const wargaPasskeyRegOptionsMatch = pathname.match(/^\/api\/warga\/(\d+)\/passkey\/register\/options$/);
   if (wargaPasskeyRegOptionsMatch && req.method === 'POST') {
     const id = Number(wargaPasskeyRegOptionsMatch[1]);
-    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [id]);
+    const warga = await qOne('SELECT id, name, phone, status FROM warga WHERE id = ?', [id]);
     if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
     if (warga.status !== 'approved') return sendError(res, 400, 'Warga belum terverifikasi.');
     const existing = await listWargaPasskeys(id);
@@ -2028,7 +2156,7 @@ async function handleApi(req, res, pathname, query) {
   const wargaPasskeyRegVerifyMatch = pathname.match(/^\/api\/warga\/(\d+)\/passkey\/register\/verify$/);
   if (wargaPasskeyRegVerifyMatch && req.method === 'POST') {
     const id = Number(wargaPasskeyRegVerifyMatch[1]);
-    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [id]);
+    const warga = await qOne('SELECT id, name, phone, status FROM warga WHERE id = ?', [id]);
     if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
     if (warga.status !== 'approved') return sendError(res, 400, 'Warga belum terverifikasi.');
     const body = await readBody(req);
@@ -2059,27 +2187,37 @@ async function handleApi(req, res, pathname, query) {
   const profileMatch = pathname.match(/^\/api\/warga\/(\d+)\/profile$/);
   if (profileMatch && req.method === 'PUT') {
     const id = Number(profileMatch[1]);
-    const existing = await qOne('SELECT * FROM warga WHERE id = ?', [id]);
+    const existing = await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE id = ?', [id]);
     if (!existing) return sendError(res, 404, 'Warga tidak ditemukan');
     const b = await readBody(req);
-    const photo = b.photo === undefined ? existing.photo : (b.photo ? String(b.photo) : null);
     const name = (b.name !== undefined && String(b.name).trim())
       ? String(b.name).trim() : existing.name;
     const blok = b.blok !== undefined ? String(b.blok) : existing.blok;
     const houseNo = b.houseNo !== undefined ? String(b.houseNo) : existing.houseNo;
-    await run(
-      'UPDATE warga SET photo=?, name=?, blok=?, houseNo=? WHERE id=?',
-      [photo, name, blok, houseNo, id]
-    );
-    // FITUR: Skala 2026-11-14 — daftarkan foto profil baru ke tabel images.
-    if (photo) await storeImage(photo);
-    return sendJson(res, 200, await qOne('SELECT * FROM warga WHERE id = ?', [id]));
+    // FITUR: Performa 2026-12-23 — photo/photo_hash hanya disentuh bila
+    // foto dikirim (baru/dihapus), dalam transaksi yang sama dengan
+    // pendaftaran ke tabel images; respons tanpa bytes foto.
+    let warga;
+    await withTransaction(async (tx) => {
+      if (b.photo === undefined) {
+        await run('UPDATE warga SET name=?, blok=?, houseNo=? WHERE id=?',
+          [name, blok, houseNo, id], tx);
+      } else {
+        const photo = b.photo ? String(b.photo) : null;
+        await run('UPDATE warga SET photo=?, photo_hash=?, name=?, blok=?, houseNo=? WHERE id=?',
+          [photo, photo ? imgHash(photo) : null, name, blok, houseNo, id], tx);
+        if (photo) await storeImage(photo, tx);
+      }
+      warga = await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE id = ?', [id], tx);
+    });
+    return sendJson(res, 200, wargaOut(warga));
   }
 
   // ---- Admin: kelola warga -------------------------------------------------
   if (pathname === '/api/admin/warga' && req.method === 'GET') {
+    // Endpoint full lama: bytes foto memang dikembalikan di sini saja.
     const rows = await q(
-      'SELECT * FROM warga ORDER BY createdAt DESC, id DESC'
+      'SELECT ' + WARGA_COLS + ', photo FROM warga ORDER BY createdAt DESC, id DESC'
     );
     const specialMap = await specialBalanceMap();
     return sendJson(res, 200, rows.map(function (w) {
@@ -2091,11 +2229,12 @@ async function handleApi(req, res, pathname, query) {
     }));
   }
   // FITUR: Performa 2026-11-14 — daftar warga ringan tanpa foto (foto
-  // diambil dari cache klien menurut photoHash). Kolom photo tetap dibaca
-  // untuk menghitung hash tapi TIDAK dikirim ke klien.
+  // diambil dari cache klien menurut photoHash).
+  // FITUR: Performa 2026-12-23 — kolom photo tidak lagi dibaca; hash
+  // dari kolom photo_hash.
   if (pathname === '/api/admin/warga/lite' && req.method === 'GET') {
     const rows = await q(
-      'SELECT * FROM warga ORDER BY createdAt DESC, id DESC'
+      'SELECT ' + WARGA_COLS + ' FROM warga ORDER BY createdAt DESC, id DESC'
     );
     const specialMap = await specialBalanceMap();
     return sendJson(res, 200, rows.map(function (w) {
@@ -2105,52 +2244,53 @@ async function handleApi(req, res, pathname, query) {
         houseNo: w.houseNo, status: w.status, rejectReason: w.rejectReason,
         balance: w.balance, createdAt: w.createdAt,
         specialBalance: info.specialBalance, specialExpiresAt: info.specialExpiresAt,
-        photoHash: imgHash(w.photo),
+        photoHash: w.photo_hash || null,
       };
     }));
   }
   const wargaApproveMatch = pathname.match(/^\/api\/admin\/warga\/(\d+)\/approve$/);
   if (wargaApproveMatch && req.method === 'POST') {
     const id = Number(wargaApproveMatch[1]);
-    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [id]);
+    const warga = await qOne('SELECT id FROM warga WHERE id = ?', [id]);
     if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
     await run("UPDATE warga SET status='approved', rejectReason=NULL WHERE id=?", [id]);
-    return sendJson(res, 200, await qOne('SELECT * FROM warga WHERE id = ?', [id]));
+    return sendJson(res, 200, wargaOut(await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE id = ?', [id])));
   }
   const wargaRejectMatch = pathname.match(/^\/api\/admin\/warga\/(\d+)\/reject$/);
   if (wargaRejectMatch && req.method === 'POST') {
     const id = Number(wargaRejectMatch[1]);
-    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [id]);
+    const warga = await qOne('SELECT id FROM warga WHERE id = ?', [id]);
     if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
     const b = await readBody(req);
     const reason = String(b.reason || '').trim();
     if (!reason) return sendError(res, 400, 'Alasan penolakan wajib diisi');
     await run("UPDATE warga SET status='rejected', rejectReason=? WHERE id=?", [reason, id]);
-    return sendJson(res, 200, await qOne('SELECT * FROM warga WHERE id = ?', [id]));
+    return sendJson(res, 200, wargaOut(await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE id = ?', [id])));
   }
   // FITUR: Riwayat warga — profil + pesanan + top-up + total belanja
   const wargaHistoryMatch = pathname.match(/^\/api\/admin\/warga\/(\d+)\/history$/);
   if (wargaHistoryMatch && req.method === 'GET') {
     const id = Number(wargaHistoryMatch[1]);
-    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [id]);
+    const warga = await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE id = ?', [id]);
     if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
     const orders = await q(
-      'SELECT * FROM orders WHERE wargaId = ? ORDER BY createdAt DESC, id DESC',
+      'SELECT ' + ORDER_COLS + ' FROM orders WHERE wargaId = ? ORDER BY createdAt DESC, id DESC',
       [id]
     );
     const topups = await q(
-      'SELECT * FROM topups WHERE wargaId = ? ORDER BY createdAt DESC, id DESC',
+      'SELECT ' + TOPUP_COLS + ' FROM topups WHERE wargaId = ? ORDER BY createdAt DESC, id DESC',
       [id]
     );
     const totalSpent = orders
       .filter((o) => o.status !== 'dibatalkan')
       .reduce((sum, o) => sum + o.total, 0);
     // FITUR: Skala 2026-11-14 — foto/bukti di riwayat diambil lewat
-    // /api/img/:hash (hash disertakan; bytes tetap ada untuk data lama).
+    // /api/img/:hash. FITUR: Performa 2026-12-23 — bytes foto warga +
+    // bukti top-up tidak lagi dibaca/dikirim di riwayat (cukup hash).
     return sendJson(res, 200, {
-      warga: await attachSpecialBalance(withWargaHash(warga)),
+      warga: await attachSpecialBalance(wargaOut(warga)),
       orders: orders.map(function (o) { return orderWithHash(o, false); }),
-      topups: topups.map(function (t) { return { ...t, proofHash: imgHash(t.proof) }; }),
+      topups: topups.map(function (t) { return topupOut(t); }),
       totalSpent,
     });
   }
@@ -2168,7 +2308,7 @@ async function handleApi(req, res, pathname, query) {
     if (!['qris', 'transfer', 'tunai'].includes(method)) {
       return sendJson(res, 400, { ok: false, error: 'Metode top-up tidak valid (qris/transfer/tunai)' });
     }
-    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [wargaId]);
+    const warga = await qOne('SELECT id FROM warga WHERE id = ?', [wargaId]);
     if (!warga) return sendJson(res, 404, { ok: false, error: 'Warga tidak ditemukan' });
     // FITUR: Aturan saldo 2026-12-21 — minimal top-up (pengaturan Admin,
     // default Rp50.000; 0 = tanpa minimal) supaya dana yang masuk cukup
@@ -2190,35 +2330,44 @@ async function handleApi(req, res, pathname, query) {
         error: 'Masih ada pengajuan top-up yang menunggu persetujuan. Tunggu sampai diproses admin.',
       });
     }
-    const info = await run(
-      // FITUR: Bukti pembayaran top-up — snapshot data URL (opsional,
-      // sudah diperkecil di sisi warga sebelum dikirim).
-      "INSERT INTO topups (wargaId, amount, method, status, proof, createdAt) VALUES (?, ?, ?, 'pending', ?, ?)",
-      [wargaId, amount, method, b.proof ? String(b.proof) : null, nowIso()]
-    );
-    const topup = await qOne('SELECT * FROM topups WHERE id = ?', [numId(info.lastInsertRowid)]);
-    // FITUR: Skala 2026-11-14 — daftarkan bukti pembayaran ke tabel images.
-    if (b.proof) await storeImage(String(b.proof));
-    return sendJson(res, 201, { ok: true, topup });
+    // FITUR: Bukti pembayaran top-up — snapshot data URL (opsional,
+    // sudah diperkecil di sisi warga sebelum dikirim).
+    // FITUR: Performa 2026-12-23 — proof_hash ditulis dalam transaksi
+    // yang sama; respons tanpa bytes bukti (cukup proofHash).
+    let topup;
+    await withTransaction(async (tx) => {
+      const info = await run(
+        "INSERT INTO topups (wargaId, amount, method, status, proof, proof_hash, createdAt) VALUES (?, ?, ?, 'pending', ?, ?, ?)",
+        [wargaId, amount, method, b.proof ? String(b.proof) : null,
+          b.proof ? imgHash(String(b.proof)) : null, nowIso()],
+        tx
+      );
+      if (b.proof) await storeImage(String(b.proof), tx);
+      topup = await qOne('SELECT ' + TOPUP_COLS + ' FROM topups WHERE id = ?', [numId(info.lastInsertRowid)], tx);
+    });
+    return sendJson(res, 201, { ok: true, topup: topupOut(topup) });
   }
   if (pathname === '/api/topup/pending' && req.method === 'GET') {
+    // FITUR: Performa 2026-12-23 — daftar ini dipolling Admin: bytes
+    // bukti + foto warga TIDAK dibaca/dikirim, cukup hash-nya (foto
+    // diambil klien lewat /api/img/:hash dari cache HP).
     const rows = await q(
-      // FITUR: Foto profil warga — ikut dikirim supaya Admin melihat foto
-      // warga di kartu verifikasi top-up (null bila belum pasang foto).
-      "SELECT t.*, w.name AS wargaName, w.phone AS wargaPhone, w.photo AS wargaPhoto " +
+      'SELECT t.id, t.wargaId, t.amount, t.method, t.status, t.rejectReason, ' +
+      't.proof_hash, t.createdAt, w.name AS wargaName, w.phone AS wargaPhone, ' +
+      'w.photo_hash AS wargaPhotoHash ' +
       'FROM topups t JOIN warga w ON w.id = t.wargaId ' +
       "WHERE t.status = 'pending' ORDER BY t.createdAt ASC, t.id ASC"
     );
     return sendJson(res, 200, rows.map(function (t) {
-      // FITUR: Skala 2026-11-14 — bukti + foto warga diambil lewat
-      // /api/img/:hash (cache), bukan bytes di JSON.
-      return { ...t, proofHash: imgHash(t.proof), wargaPhotoHash: imgHash(t.wargaPhoto) };
+      const out = topupOut(t);
+      out.wargaPhotoHash = t.wargaPhotoHash || null;
+      return out;
     }));
   }
   const topupApproveMatch = pathname.match(/^\/api\/topup\/(\d+)\/approve$/);
   if (topupApproveMatch && req.method === 'POST') {
     const id = Number(topupApproveMatch[1]);
-    const topup = await qOne('SELECT * FROM topups WHERE id = ?', [id]);
+    const topup = await qOne('SELECT ' + TOPUP_COLS + ' FROM topups WHERE id = ?', [id]);
     if (!topup) return sendError(res, 404, 'Top-up tidak ditemukan');
     if (topup.status !== 'pending') {
       return sendError(res, 400, 'Top-up sudah diproses sebelumnya');
@@ -2233,12 +2382,12 @@ async function handleApi(req, res, pathname, query) {
       await run('UPDATE warga SET balance = balance + ? WHERE id = ?', [topup.amount, topup.wargaId], tx);
       await createBalanceLot(topup.wargaId, topup.amount, settings.specialPriceDays, tx);
     });
-    return sendJson(res, 200, await qOne('SELECT * FROM topups WHERE id = ?', [id]));
+    return sendJson(res, 200, topupOut(await qOne('SELECT ' + TOPUP_COLS + ' FROM topups WHERE id = ?', [id])));
   }
   const topupRejectMatch = pathname.match(/^\/api\/topup\/(\d+)\/reject$/);
   if (topupRejectMatch && req.method === 'POST') {
     const id = Number(topupRejectMatch[1]);
-    const topup = await qOne('SELECT * FROM topups WHERE id = ?', [id]);
+    const topup = await qOne('SELECT ' + TOPUP_COLS + ' FROM topups WHERE id = ?', [id]);
     if (!topup) return sendError(res, 404, 'Top-up tidak ditemukan');
     if (topup.status !== 'pending') {
       return sendError(res, 400, 'Top-up sudah diproses sebelumnya');
@@ -2247,7 +2396,7 @@ async function handleApi(req, res, pathname, query) {
     const reason = String(b.reason || '').trim();
     if (!reason) return sendError(res, 400, 'Alasan penolakan wajib diisi');
     await run("UPDATE topups SET status='rejected', rejectReason=? WHERE id=?", [reason, id]);
-    return sendJson(res, 200, await qOne('SELECT * FROM topups WHERE id = ?', [id]));
+    return sendJson(res, 200, topupOut(await qOne('SELECT ' + TOPUP_COLS + ' FROM topups WHERE id = ?', [id])));
   }
   const balanceMatch = pathname.match(/^\/api\/warga\/(\d+)\/balance$/);
   if (balanceMatch && req.method === 'GET') {
@@ -2299,7 +2448,7 @@ async function handleApi(req, res, pathname, query) {
     if (settings.storeOpen === 0) {
       return sendJson(res, 400, { ok: false, error: 'Toko sedang tutup, pesanan belum bisa dibuat' });
     }
-    const warga = await qOne('SELECT * FROM warga WHERE id = ?', [wargaId]);
+    const warga = await qOne('SELECT id, name, status, balance FROM warga WHERE id = ?', [wargaId]);
     if (!warga) return sendJson(res, 404, { ok: false, error: 'Warga tidak ditemukan' });
     if (warga.status !== 'approved') {
       return sendJson(res, 403, { ok: false, error: 'Akun belum disetujui admin, belum bisa belanja' });
@@ -2319,7 +2468,10 @@ async function handleApi(req, res, pathname, query) {
       if (!productId || !qty || qty <= 0) {
         return sendJson(res, 400, { ok: false, error: 'Jumlah barang tidak valid' });
       }
-      const product = await qOne('SELECT * FROM products WHERE id = ?', [productId]);
+      const product = await qOne(
+        'SELECT id, name, price, specialPrice, stock, visible, cost_price, image_hash FROM products WHERE id = ?',
+        [productId]
+      );
       if (!product) {
         // FITUR: Hapus barang permanen — barang di keranjang warga bisa
         // sudah dihapus Admin; tolak rapi dengan pesan jelas (bukan 500).
@@ -2369,7 +2521,7 @@ async function handleApi(req, res, pathname, query) {
         productId: r.product.id, name: r.product.name, qty: r.qty,
         price: useSpecialPrice ? r.specialPrice : r.product.price,
         costPrice: (r.product.cost_price === undefined ? null : r.product.cost_price),
-        imageHash: imgHash(r.product.image),
+        imageHash: r.product.image_hash || null,
       };
     });
     const subtotal = useSpecialPrice ? specialSubtotal : normalSubtotal;
@@ -2403,7 +2555,7 @@ async function handleApi(req, res, pathname, query) {
         await run('UPDATE warga SET balance = balance - ? WHERE id = ?', [total, wargaId], tx);
       }
     });
-    const order = await qOne('SELECT * FROM orders WHERE id = ?', [orderId]);
+    const order = await qOne('SELECT ' + ORDER_COLS + ' FROM orders WHERE id = ?', [orderId]);
     // FITUR: Kasir + Keuntungan — costPrice snapshot tidak dikirim ke warga.
     return sendJson(res, 201, { ok: true, order: stripOrderCost(order) });
   }
@@ -2423,7 +2575,7 @@ async function handleApi(req, res, pathname, query) {
     }
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
     const rows = await q(
-      `SELECT * FROM orders ${where} ORDER BY createdAt DESC, id DESC`,
+      'SELECT ' + ORDER_COLS + ' FROM orders ' + where + ' ORDER BY createdAt DESC, id DESC',
       params
     );
     return sendJson(res, 200, rows.map(function (o) { return orderWithHash(o, false); }));
@@ -2443,7 +2595,7 @@ async function handleApi(req, res, pathname, query) {
     }
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
     const rows = await q(
-      `SELECT * FROM orders ${where} ORDER BY createdAt DESC, id DESC`,
+      'SELECT ' + ORDER_COLS + ' FROM orders ' + where + ' ORDER BY createdAt DESC, id DESC',
       params
     );
     return sendJson(res, 200, rows.map(function (o) { return orderWithHash(o, true); }));
@@ -2453,7 +2605,7 @@ async function handleApi(req, res, pathname, query) {
   if (wargaOrdersMatch && req.method === 'GET') {
     const wargaId = Number(wargaOrdersMatch[1]);
     const rows = await q(
-      'SELECT * FROM orders WHERE wargaId = ? ORDER BY createdAt DESC, id DESC',
+      'SELECT ' + ORDER_COLS + ' FROM orders WHERE wargaId = ? ORDER BY createdAt DESC, id DESC',
       [wargaId]
     );
     return sendJson(res, 200, rows.map(function (o) { return orderWithHash(o, false); }));
@@ -2463,7 +2615,7 @@ async function handleApi(req, res, pathname, query) {
   if (wargaOrdersLiteMatch && req.method === 'GET') {
     const wargaId = Number(wargaOrdersLiteMatch[1]);
     const rows = await q(
-      'SELECT * FROM orders WHERE wargaId = ? ORDER BY createdAt DESC, id DESC',
+      'SELECT ' + ORDER_COLS + ' FROM orders WHERE wargaId = ? ORDER BY createdAt DESC, id DESC',
       [wargaId]
     );
     return sendJson(res, 200, rows.map(function (o) { return orderWithHash(o, true); }));
@@ -2475,7 +2627,9 @@ async function handleApi(req, res, pathname, query) {
     const id = Number(cancelMatch[1]);
     const b = await readBody(req);
     const wargaId = toInt(b.wargaId);
-    const order = await qOne('SELECT * FROM orders WHERE id = ?', [id]);
+    const order = await qOne(
+      'SELECT ' + ORDER_COLS + ', balance_lot_consumption FROM orders WHERE id = ?', [id]
+    );
     if (!order) return sendJson(res, 404, { ok: false, error: 'Pesanan tidak ditemukan' });
     if (order.wargaId !== wargaId) {
       return sendJson(res, 403, { ok: false, error: 'Pesanan ini bukan milik Anda' });
@@ -2504,7 +2658,7 @@ async function handleApi(req, res, pathname, query) {
         );
       }
     });
-    const updated = await qOne('SELECT * FROM orders WHERE id = ?', [id]);
+    const updated = await qOne('SELECT ' + ORDER_COLS + ' FROM orders WHERE id = ?', [id]);
     return sendJson(res, 200, { ok: true, order: stripOrderCost(updated) });
   }
 
@@ -2515,7 +2669,7 @@ async function handleApi(req, res, pathname, query) {
   const statusMatch = pathname.match(/^\/api\/orders\/(\d+)\/status$/);
   if (statusMatch && req.method === 'POST') {
     const id = Number(statusMatch[1]);
-    const order = await qOne('SELECT * FROM orders WHERE id = ?', [id]);
+    const order = await qOne('SELECT id, status, method FROM orders WHERE id = ?', [id]);
     if (!order) return sendError(res, 404, 'Pesanan tidak ditemukan');
     const b = await readBody(req);
     const next = String(b.status || '');
@@ -2529,13 +2683,13 @@ async function handleApi(req, res, pathname, query) {
         `Status pesanan tidak bisa diubah dari "${order.status}" ke "${next || '(kosong)'}"`);
     }
     await run('UPDATE orders SET status=? WHERE id=?', [next, id]);
-    return sendJson(res, 200, stripOrderCost(await qOne('SELECT * FROM orders WHERE id = ?', [id])));
+    return sendJson(res, 200, stripOrderCost(await qOne('SELECT ' + ORDER_COLS + ' FROM orders WHERE id = ?', [id])));
   }
 
   // FITUR: Struk pesanan — halaman HTML gaya kertas thermal + tombol Cetak
   const strukMatch = pathname.match(/^\/api\/orders\/(\d+)\/struk$/);
   if (strukMatch && req.method === 'GET') {
-    const order = await qOne('SELECT * FROM orders WHERE id = ?', [Number(strukMatch[1])]);
+    const order = await qOne('SELECT ' + ORDER_COLS + ' FROM orders WHERE id = ?', [Number(strukMatch[1])]);
     if (!order) return sendError(res, 404, 'Pesanan tidak ditemukan');
     const items = JSON.parse(order.items);
     const rupiah = (n) => 'Rp' + Number(n).toLocaleString('id-ID');
@@ -2654,7 +2808,7 @@ async function handleApi(req, res, pathname, query) {
     if (paymentMethod === 'saldo') {
       const wargaId = toInt(b.wargaId);
       if (!wargaId) return sendJson(res, 400, { ok: false, error: 'Pilih warga yang membayar pakai saldo' });
-      warga = await qOne('SELECT * FROM warga WHERE id = ?', [wargaId]);
+      warga = await qOne('SELECT id, name, status, balance FROM warga WHERE id = ?', [wargaId]);
       if (!warga) return sendJson(res, 404, { ok: false, error: 'Warga tidak ditemukan' });
       if (warga.status !== 'approved') {
         return sendJson(res, 403, { ok: false, error: 'Akun warga belum disetujui admin' });
@@ -2664,7 +2818,10 @@ async function handleApi(req, res, pathname, query) {
     let specialTotal = 0;
     let normalTotal = 0;
     for (const [productId, qty] of qtyByProduct) {
-      const product = await qOne('SELECT * FROM products WHERE id = ?', [productId]);
+      const product = await qOne(
+        'SELECT id, name, price, specialPrice, stock, visible, cost_price, image_hash FROM products WHERE id = ?',
+        [productId]
+      );
       if (!product) {
         // FITUR: Hapus barang permanen — barang di keranjang kasir bisa
         // sudah dihapus Admin; tolak rapi dengan pesan jelas (bukan 500).
@@ -2692,7 +2849,7 @@ async function handleApi(req, res, pathname, query) {
         productId: r.product.id, name: r.product.name,
         price: useSpecialPrice ? r.specialPrice : r.product.price,
         costPrice: (r.product.cost_price === undefined ? null : r.product.cost_price),
-        qty: r.qty, imageHash: imgHash(r.product.image),
+        qty: r.qty, imageHash: r.product.image_hash || null,
       };
     });
     const total = useSpecialPrice ? specialTotal : normalTotal;
@@ -2736,8 +2893,8 @@ async function handleApi(req, res, pathname, query) {
         await run('UPDATE warga SET balance = balance - ? WHERE id = ?', [total, warga.id], tx);
       }
     });
-    const sale = await qOne('SELECT * FROM sales WHERE id = ?', [saleId]);
-    const saleItems = await q('SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id ASC', [saleId]);
+    const sale = await qOne('SELECT ' + SALE_COLS + ' FROM sales WHERE id = ?', [saleId]);
+    const saleItems = await q('SELECT ' + SALE_ITEM_COLS + ' FROM sale_items WHERE sale_id = ? ORDER BY id ASC', [saleId]);
     let wargaBalance = null;
     let wargaSpecialBalance = null;
     if (warga) {
@@ -2759,7 +2916,8 @@ async function handleApi(req, res, pathname, query) {
     if (!isValidDateStr(date)) return sendError(res, 400, 'Tanggal tidak valid (YYYY-MM-DD)');
     const bounds = wibDayBounds(date);
     const sales = await q(
-      'SELECT s.*, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id ' +
+      'SELECT s.id, s.payment_method, s.warga_id, s.total, s.paid_amount, s.change_amount, ' +
+      's.status, s.created_at, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id ' +
       'WHERE s.created_at >= ? AND s.created_at < ? ORDER BY s.created_at DESC, s.id DESC',
       bounds
     );
@@ -2767,7 +2925,7 @@ async function handleApi(req, res, pathname, query) {
     if (sales.length) {
       const marks = sales.map(function () { return '?'; }).join(',');
       const itemRows = await q(
-        'SELECT * FROM sale_items WHERE sale_id IN (' + marks + ') ORDER BY id ASC',
+        'SELECT ' + SALE_ITEM_COLS + ' FROM sale_items WHERE sale_id IN (' + marks + ') ORDER BY id ASC',
         sales.map(function (s) { return s.id; })
       );
       for (const it of itemRows) {
@@ -2795,12 +2953,12 @@ async function handleApi(req, res, pathname, query) {
   const saleCancelMatch = pathname.match(/^\/api\/sales\/(\d+)\/cancel$/);
   if (saleCancelMatch && req.method === 'POST') {
     const id = Number(saleCancelMatch[1]);
-    const sale = await qOne('SELECT * FROM sales WHERE id = ?', [id]);
+    const sale = await qOne('SELECT ' + SALE_COLS + ', balance_lot_consumption FROM sales WHERE id = ?', [id]);
     if (!sale) return sendJson(res, 404, { ok: false, error: 'Penjualan tidak ditemukan' });
     if (sale.status === 'batal') {
       return sendJson(res, 400, { ok: false, error: 'Penjualan sudah dibatalkan sebelumnya' });
     }
-    const items = await q('SELECT * FROM sale_items WHERE sale_id = ?', [id]);
+    const items = await q('SELECT ' + SALE_ITEM_COLS + ' FROM sale_items WHERE sale_id = ?', [id]);
     const settings = await getSettings();
     await withTransaction(async (tx) => {
       await run("UPDATE sales SET status='batal' WHERE id=?", [id], tx);
@@ -2818,7 +2976,8 @@ async function handleApi(req, res, pathname, query) {
       }
     });
     const updated = await qOne(
-      'SELECT s.*, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
+      'SELECT s.id, s.payment_method, s.warga_id, s.total, s.paid_amount, s.change_amount, ' +
+      's.status, s.created_at, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
       [id]
     );
     return sendJson(res, 200, { ok: true, sale: saleOut(updated, items, updated.warga_name, await requireAdmin(req)) });
@@ -2829,11 +2988,12 @@ async function handleApi(req, res, pathname, query) {
   const saleStrukMatch = pathname.match(/^\/api\/sales\/(\d+)\/struk$/);
   if (saleStrukMatch && req.method === 'GET') {
     const sale = await qOne(
-      'SELECT s.*, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
+      'SELECT s.id, s.payment_method, s.warga_id, s.total, s.paid_amount, s.change_amount, ' +
+      's.status, s.created_at, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
       [Number(saleStrukMatch[1])]
     );
     if (!sale) return sendError(res, 404, 'Penjualan tidak ditemukan');
-    const items = await q('SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id ASC', [sale.id]);
+    const items = await q('SELECT ' + SALE_ITEM_COLS + ' FROM sale_items WHERE sale_id = ? ORDER BY id ASC', [sale.id]);
     const rupiah = (n) => 'Rp' + Number(n).toLocaleString('id-ID');
     const tanggal = new Date(sale.created_at).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
     const methodLabel = sale.payment_method === 'saldo' ? 'Saldo tokoku'
@@ -3063,14 +3223,21 @@ async function handleApi(req, res, pathname, query) {
   // FITUR: Daftar thread chat — per warga, badge belum dibaca admin
   // (lite = tanpa foto warga, pakai wargaPhotoHash; foto diambil dari cache klien)
   async function loadChatThreads(lite) {
-    // FITUR: Foto profil warga — ikut dikirim supaya Admin melihat foto
-    // warga di daftar chat (null bila warga belum pasang foto).
-    const wargaList = await q('SELECT id, name, photo FROM warga ORDER BY name COLLATE NOCASE ASC');
+    // FITUR: Foto profil warga — Admin melihat foto warga di daftar chat
+    // (null bila belum pasang foto). Lite (dipolling) cukup photo_hash;
+    // full lama tetap mengembalikan bytes foto.
+    // FITUR: Performa 2026-12-23 — bytes foto warga + gambar pesan
+    // terakhir tidak lagi dibaca di jalur lite.
+    const wargaList = await q(
+      'SELECT id, name, photo_hash' + (lite ? '' : ', photo') +
+      ' FROM warga ORDER BY name COLLATE NOCASE ASC'
+    );
     // Ambil pesan terakhir tiap warga + hitungan belum dibaca dalam 2 query
     // gabungan (bukan N+1) — penting karena Turso jarak jauh: tiap query
-    // adalah round-trip HTTP.
+    // adalah round-trip HTTP. Gambar pesan terakhir cukup penanda hash.
     const lastMsgs = await q(
-      'SELECT m.* FROM messages m WHERE m.id IN ' +
+      'SELECT m.id, m.wargaId, m.sender, m.text, m.image_hash, m.createdAt ' +
+      'FROM messages m WHERE m.id IN ' +
       '(SELECT MAX(id) FROM messages GROUP BY wargaId)'
     );
     const lastByWarga = {};
@@ -3088,11 +3255,11 @@ async function handleApi(req, res, pathname, query) {
         wargaName: w.name,
         unreadAdmin: unreadByWarga[w.id] || 0,
         lastMessage: last
-          ? { text: last.text, image: !!last.image, sender: last.sender, createdAt: last.createdAt }
+          ? { text: last.text, image: !!last.image_hash, sender: last.sender, createdAt: last.createdAt }
           : null,
       };
-      if (lite) t.wargaPhotoHash = imgHash(w.photo);
-      else { t.wargaPhoto = w.photo || null; t.wargaPhotoHash = imgHash(w.photo); }
+      if (lite) t.wargaPhotoHash = w.photo_hash || null;
+      else { t.wargaPhoto = w.photo || null; t.wargaPhotoHash = w.photo_hash || imgHash(w.photo); }
       return t;
     });
   }
@@ -3107,7 +3274,7 @@ async function handleApi(req, res, pathname, query) {
   if (chatMatch && req.method === 'GET') {
     const wargaId = Number(chatMatch[1]);
     const messages = await q(
-      'SELECT * FROM messages WHERE wargaId = ? ORDER BY createdAt ASC, id ASC',
+      'SELECT ' + MESSAGE_COLS_LITE + ', image FROM messages WHERE wargaId = ? ORDER BY createdAt ASC, id ASC',
       [wargaId]
     );
     const unread = await qOne(
@@ -3115,7 +3282,11 @@ async function handleApi(req, res, pathname, query) {
       [wargaId]
     );
     return sendJson(res, 200, {
-      messages: messages.map(function (m) { return { ...m, imageHash: imgHash(m.image) }; }),
+      messages: messages.map(function (m) {
+        const out = { ...m, imageHash: m.image_hash || imgHash(m.image) };
+        delete out.image_hash;
+        return out;
+      }),
       unreadWarga: unread.c,
     });
   }
@@ -3124,7 +3295,7 @@ async function handleApi(req, res, pathname, query) {
   if (chatLiteMatch && req.method === 'GET') {
     const wargaId = Number(chatLiteMatch[1]);
     const messages = await q(
-      'SELECT * FROM messages WHERE wargaId = ? ORDER BY createdAt ASC, id ASC',
+      'SELECT ' + MESSAGE_COLS_LITE + ' FROM messages WHERE wargaId = ? ORDER BY createdAt ASC, id ASC',
       [wargaId]
     );
     const unread = await qOne(
@@ -3136,7 +3307,7 @@ async function handleApi(req, res, pathname, query) {
         return {
           id: m.id, wargaId: m.wargaId, sender: m.sender, text: m.text,
           createdAt: m.createdAt, readByAdmin: m.readByAdmin,
-          readByWarga: m.readByWarga, imageHash: imgHash(m.image),
+          readByWarga: m.readByWarga, imageHash: m.image_hash || null,
         };
       }),
       unreadWarga: unread.c,
@@ -3163,14 +3334,25 @@ async function handleApi(req, res, pathname, query) {
     // FITUR: Pesan baru dari warga → belum dibaca admin; dari admin → belum dibaca warga
     const readByAdmin = sender === 'admin' ? 1 : 0;
     const readByWarga = sender === 'warga' ? 1 : 0;
-    const info = await run(
-      'INSERT INTO messages (wargaId, sender, text, image, createdAt, readByAdmin, readByWarga) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [wargaId, sender, text, image, nowIso(), readByAdmin, readByWarga]
-    );
-    // FITUR: Skala 2026-11-14 — daftarkan gambar chat ke tabel images.
-    if (image) await storeImage(image);
-    return sendJson(res, 201, await qOne('SELECT * FROM messages WHERE id = ?', [numId(info.lastInsertRowid)]));
+    // FITUR: Performa 2026-12-23 — image_hash ditulis dalam transaksi
+    // yang sama; respons pesan tanpa bytes gambar (cukup imageHash,
+    // klien memuat ulang daftar chat lite setelah kirim).
+    let msg;
+    await withTransaction(async (tx) => {
+      const info = await run(
+        'INSERT INTO messages (wargaId, sender, text, image, image_hash, createdAt, readByAdmin, readByWarga) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [wargaId, sender, text, image, image ? imgHash(image) : null, nowIso(), readByAdmin, readByWarga],
+        tx
+      );
+      if (image) await storeImage(image, tx);
+      msg = await qOne('SELECT ' + MESSAGE_COLS_LITE + ' FROM messages WHERE id = ?', [numId(info.lastInsertRowid)], tx);
+    });
+    return sendJson(res, 201, {
+      id: msg.id, wargaId: msg.wargaId, sender: msg.sender, text: msg.text,
+      createdAt: msg.createdAt, readByAdmin: msg.readByAdmin,
+      readByWarga: msg.readByWarga, imageHash: msg.image_hash || null,
+    });
   }
   // FITUR: Tandai semua pesan di thread sudah dibaca oleh pihak yang membuka
   const chatReadMatch = pathname.match(/^\/api\/chat\/(\d+)\/read$/);
