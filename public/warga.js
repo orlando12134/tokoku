@@ -940,7 +940,7 @@ function renderAccount(view) {
     '<label>Foto profil</label><input type="file" accept="image/*" onchange="onAccountPhotoChange(this)">' +
     '<div id="accountPhotoPreview" class="img-preview"></div>' +
     '<div class="row"><button type="button" class="btn btn-small" onclick="saveProfilePhoto()">Simpan foto profil</button>' +
-    (warga.photo ? '<button type="button" class="btn btn-secondary btn-small" onclick="removeProfilePhoto()">Hapus foto</button>' : '') + '</div>' +
+    ((warga.photo || warga.photoHash) ? '<button type="button" class="btn btn-secondary btn-small" onclick="removeProfilePhoto()">Hapus foto</button>' : '') + '</div>' +
     // FITUR: Login sidik jari Warga — status + daftar/hapus passkey HP ini.
     // Daftar hanya bisa dari sini (sudah masuk nomor HP); sesudah terdaftar
     // masuk cukup sidik jari, nomor HP tetap jadi cadangan.

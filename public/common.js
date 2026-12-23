@@ -440,7 +440,7 @@ function threadsKey(threads) {
 }
 function topupsKey(list) {
   return JSON.stringify((list || []).map(function (t) {
-    return [t.id, t.wargaId, t.amount, t.method, t.status, t.createdAt, t.wargaName || null, t.proof ? 1 : 0];
+    return [t.id, t.wargaId, t.amount, t.method, t.status, t.createdAt, t.wargaName || null, (t.proofHash || t.proof) ? 1 : 0];
   }));
 }
 
