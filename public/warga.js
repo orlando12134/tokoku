@@ -510,7 +510,8 @@ function shopListHtml() {
           (specialPriceDays() > 0 ? ' (saldo ' + specialPriceDays() + ' hari terakhir)' : ' (bayar pakai saldo)') + '</div>';
     }
     var cardImg = photoSrc(p.imageHash, p.image);
-    return '<div class="product-card">' +
+    var stockEmpty = Number(p.stock || 0) <= 0;
+    return '<div class="product-card' + (stockEmpty ? ' stock-empty' : '') + '">' +
       // FITUR: Klik gambar produk — buka detail produk (foto besar, harga,
       // stok, pilih jumlah, tambah ke keranjang). Tombol +/- cepat tetap ada.
       // FITUR: Skala 2026-11-14 — foto lewat /api/img/:hash (cache HP) +
@@ -518,10 +519,11 @@ function shopListHtml() {
       (cardImg ? '<img src="' + esc(cardImg) + '" alt="' + esc(p.name) + '" class="clickable" loading="lazy" onclick="openProductDetail(' + JSON.stringify(p.id) + ')" onerror="this.style.display=\'none\'">' : '') +
       '<div class="product-name" style="cursor:pointer" onclick="openProductDetail(' + JSON.stringify(p.id) + ')">' + esc(p.name) + '</div>' +
       '<div class="product-price">' + fmtRp(p.price) + '</div>' + special +
-      '<div class="muted" style="font-size:12px">Stok: ' + esc(p.stock) + (p.category ? ' · ' + esc(p.category) : '') + '</div>' +
+      (stockEmpty ? '<div><span class="stock-empty-badge">Stok habis</span></div>' : '') +
+      (p.category ? '<div class="muted" style="font-size:12px">' + esc(p.category) + '</div>' : '') +
       '<div class="qty-row"><button type="button" onclick="changeQty(' + JSON.stringify(p.id) + ',-1)" aria-label="Kurangi">−</button><b>' + qty + '</b>' +
-      '<button type="button" onclick="changeQty(' + JSON.stringify(p.id) + ',1)" aria-label="Tambah">+</button>' +
-      '<button type="button" class="btn btn-small" style="margin-left:auto" onclick="changeQty(' + JSON.stringify(p.id) + ',1)">+ Keranjang</button></div></div>';
+      '<button type="button"' + (stockEmpty ? ' disabled' : '') + ' onclick="changeQty(' + JSON.stringify(p.id) + ',1)" aria-label="Tambah">+</button>' +
+      '<button type="button" class="btn btn-small" style="margin-left:auto"' + (stockEmpty ? ' disabled' : '') + ' onclick="changeQty(' + JSON.stringify(p.id) + ',1)">+ Keranjang</button></div></div>';
   }).join('');
   return '<div class="product-grid">' + cards + '</div>';
 }
@@ -612,7 +614,7 @@ function changeQty(productId, delta) {
   var item = cart.find(function (c) { return String(c.productId) === String(productId); });
   var cur = item ? item.qty : 0;
   var next = cur + delta;
-  if (next > Number(p.stock || 0)) { toast('Stok ' + p.name + ' hanya tersisa ' + p.stock + '.', false); return; }
+  if (next > Number(p.stock || 0)) { toast('Stok ' + p.name + ' tidak cukup.', false); return; }
   if (next <= 0) cart = cart.filter(function (c) { return String(c.productId) !== String(productId); });
   else if (item) item.qty = next; else cart.push({ productId: productId, qty: next });
   saveLocal(); render();
@@ -644,23 +646,24 @@ function renderProductDetail() {
   openModal('<h2>' + esc(p.name) + '</h2>' +
     (detailImg ? '<img src="' + esc(detailImg) + '" alt="' + esc(p.name) + '" class="product-detail-img" onerror="this.style.display=\'none\'">' : '') +
     '<div class="product-detail-price">' + fmtRp(p.price) + '</div>' + special +
-    '<p class="muted">Stok: ' + esc(stock) + (p.category ? ' · Kategori: ' + esc(p.category) : '') + '</p>' +
-    '<div class="detail-qty-row"><button type="button" onclick="detailChangeQty(-1)" aria-label="Kurangi jumlah">−</button><b id="detailQtyVal">' + detailQty + '</b>' +
-    '<button type="button" onclick="detailChangeQty(1)" aria-label="Tambah jumlah">+</button></div>' +
-    '<button type="button" class="btn btn-block" onclick="detailAddToCart()">Tambah ke keranjang</button>');
+    (stock <= 0 ? '<div><span class="stock-empty-badge">Stok habis</span></div>' : '') +
+    (p.category ? '<p class="muted">Kategori: ' + esc(p.category) + '</p>' : '') +
+    '<div class="detail-qty-row"><button type="button"' + (stock <= 0 ? ' disabled' : '') + ' onclick="detailChangeQty(-1)" aria-label="Kurangi jumlah">−</button><b id="detailQtyVal">' + detailQty + '</b>' +
+    '<button type="button"' + (stock <= 0 ? ' disabled' : '') + ' onclick="detailChangeQty(1)" aria-label="Tambah jumlah">+</button></div>' +
+    '<button type="button" class="btn btn-block"' + (stock <= 0 ? ' disabled' : '') + ' onclick="detailAddToCart()">Tambah ke keranjang</button>');
 }
 function detailChangeQty(delta) {
   var p = findProduct(detailProductId); if (!p) return;
   var next = detailQty + delta;
   if (next < 1) next = 1;
-  if (next > Number(p.stock || 0)) { toast('Stok ' + p.name + ' hanya tersisa ' + p.stock + '.', false); return; }
+  if (next > Number(p.stock || 0)) { toast('Stok ' + p.name + ' tidak cukup.', false); return; }
   detailQty = next;
   var el = $('detailQtyVal'); if (el) el.textContent = detailQty;
 }
 function detailAddToCart() {
   var p = findProduct(detailProductId); if (!p) return;
   var item = cart.find(function (c) { return String(c.productId) === String(p.id); });
-  if (detailQty > Number(p.stock || 0)) { toast('Stok ' + p.name + ' hanya tersisa ' + p.stock + '.', false); return; }
+  if (detailQty > Number(p.stock || 0)) { toast('Stok ' + p.name + ' tidak cukup.', false); return; }
   if (item) item.qty = detailQty; else cart.push({ productId: p.id, qty: detailQty });
   saveLocal(); closeModal();
   toast(p.name + ' × ' + detailQty + ' masuk keranjang.');

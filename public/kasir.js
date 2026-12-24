@@ -310,10 +310,11 @@ function kasirGridHtml() {
     var stock = Number(p.stock) || 0;
     var imgSrc = photoSrc(p.imageHash, p.image);
     var hidden = (p.visible === 0 || p.visible === false);
-    return '<div class="kasir-item">' +
+    return '<div class="kasir-item' + (stock <= 0 ? ' stock-empty' : '') + '">' +
       (imgSrc ? '<img src="' + esc(imgSrc) + '" alt="' + esc(p.name) + '" loading="lazy" onerror="this.style.display=\'none\'">' : '<span class="kasir-thumb-empty"></span>') +
       '<div class="kasir-item-info"><b>' + esc(p.name) + '</b>' +
       (hidden ? ' <span class="status-pill">Disembunyikan</span>' : '') +
+      (stock <= 0 ? ' <span class="stock-empty-badge">Stok habis</span>' : '') +
       '<br><span class="product-price">' + fmtRp(kasirUnitPrice(p)) + '</span>' +
       (kasirUseSpecial() && p.specialPrice != null ? ' <span class="muted"><s>' + fmtRp(p.price) + '</s> harga saldo</span>' : '') +
       '<br><span class="muted">Stok: ' + stock + (inCart ? ' · di keranjang: ' + inCart : '') + '</span></div>' +
