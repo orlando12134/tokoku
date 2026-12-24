@@ -2481,7 +2481,8 @@ async function handleApi(req, res, pathname, query) {
         return sendJson(res, 400, { ok: false, error: `Barang "${product.name}" sedang tidak tersedia` });
       }
       if (product.stock < qty) {
-        return sendJson(res, 400, { ok: false, error: `Stok "${product.name}" tidak cukup (tersisa ${product.stock})` });
+        // Angka sisa stok tidak ditampilkan ke warga (2026-12-24).
+        return sendJson(res, 400, { ok: false, error: `Stok "${product.name}" tidak cukup.` });
       }
       const specialPrice = (product.specialPrice !== null && product.specialPrice !== undefined)
         ? product.specialPrice : product.price;

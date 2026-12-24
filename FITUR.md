@@ -357,3 +357,9 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Foto katalog, Admin, kasir, pesanan, struk, dan chat tampil persis seperti sebelumnya; alamat foto tidak berubah sehingga foto yang sudah tersimpan di HP warga tidak diunduh ulang
 - [x] Daftar warga, top-up menunggu, thread/pesan chat, dan login warga (yang dipolling) juga tidak lagi membawa bytes foto/bukti — cukup kode fotonya
 - [x] Tidak ada data yang dihapus/diubah selain kolom kode foto baru yang diisi otomatis sekali jalan saat server start pertama sesudah perbaikan ini
+
+## Stok kosong tetap tampil + angka stok disembunyikan dari warga (2026-12-24)
+- [x] Barang yang tidak disembunyikan tapi stoknya 0 tetap tampil di etalase Belanja warga (termasuk hasil pencarian dan filter kategori) dengan label merah "Stok habis" dan foto sedikit diredupkan; tombol "+" dan "+ Keranjang" nonaktif selama kosong, detail barang tetap bisa dibuka dengan label yang sama dan tombol tambah nonaktif
+- [x] Angka sisa stok tidak lagi ditampilkan ke warga di kartu etalase, detail barang, pesan toast ("Stok [nama] tidak cukup." tanpa angka), maupun pesan penolakan checkout; yang tampil hanya label "Stok habis" bila kosong, kategori tetap tampil seperti sebelumnya
+- [x] Barang tersembunyi tetap tidak tampil di warga apa pun stoknya; pesanan berisi barang stok 0 tetap ditolak server
+- [x] Kasir (tab Kasir Admin + aplikasi /kasir): barang stok 0 tetap tampil di grid dengan label "Stok habis", tombol tambah nonaktif, scan barcode menampilkan pesan stok habis dan tidak masuk keranjang; angka stok tetap tampil di Admin/kasir seperti sebelumnya
