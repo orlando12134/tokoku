@@ -122,6 +122,14 @@ function cancelProductEdit() {
   render();
 }
 var adminChatWargaId = null;
+// FITUR: Pengajuan hapus akun warga 2026-12-29 — jumlah pengajuan
+// menunggu (badge tab Warga) + cache daftar warga terakhir untuk
+// modal konfirmasi setujui/tolak (nama + nomor HP tanpa kutip inline).
+var adminDeleteRequestCount = 0;
+var adminWargaListCache = [];
+function countDeleteRequests(list) {
+  return (list || []).filter(function (w) { return !!w.deleteRequestedAt; }).length;
+}
 var adminOrderFilter = { date: '', slot: '' };
 // FITUR: Kasir + Keuntungan 2026-12-20 — state kasir (keranjang di JS
 // supaya polling tidak menghapus isian) + state laporan keuntungan.
@@ -498,7 +506,8 @@ async function render() {
   // FITUR: Performa — tiga fetch independen dijalankan PARALEL; sebelumnya
   // berurutan sehingga satu klik menu menunggu 4-6 detik. Produk memakai
   // pola lite-dulu (loadProducts).
-  await Promise.all([loadSettings(), loadProducts(), refreshUnread()]);
+  var renderData = await Promise.all([loadSettings(), loadProducts(), refreshUnread(), loadWargaList()]);
+  adminDeleteRequestCount = countDeleteRequests(renderData[3]);
   // FITUR: Kasir + Keuntungan — produk Admin kini dari endpoint wajib sesi;
   // bila sesi ditolak di tengah render, onUnauthorized sudah menampilkan
   // layar login — jangan timpa dengan isi tab.
@@ -547,8 +556,13 @@ async function pollLive() {
     // FITUR: Performa — settings + thread chat paralel (sebelumnya berurutan).
     var prefix = await Promise.all([
       api('/settings').catch(function () { return null; }),
-      loadThreads().catch(function () { return []; })
+      loadThreads().catch(function () { return []; }),
+      // FITUR: Pengajuan hapus akun 2026-12-29 — badge tab Warga segar
+      // di semua tab (daftar lite kecil, tanpa bytes foto).
+      loadWargaList()
     ]);
+    var delCount = countDeleteRequests(prefix[2]);
+    if (delCount !== adminDeleteRequestCount) { adminDeleteRequestCount = delCount; renderNav(); }
     var ssLive = prefix[0];
     var threads = prefix[1] || [];
     // FITUR: Status toko live — poll /api/settings di SEMUA tab; bila
@@ -650,6 +664,7 @@ function renderNav() {
   nav.innerHTML = ADMIN_TABS.map(function (t) {
     var badge = '';
     if (t[0] === 'chat' && unreadAdminTotal > 0) badge = '<span class="badge">' + unreadAdminTotal + '</span>';
+    if (t[0] === 'warga' && adminDeleteRequestCount > 0) badge = '<span class="badge">' + adminDeleteRequestCount + '</span>';
     return '<button type="button" class="' + (adminTab === t[0] ? 'active' : '') + '" onclick="setTab(\'' + t[0] + '\')">' + badge + esc(t[1]) + '</button>';
   }).join('');
 }
@@ -1095,21 +1110,31 @@ async function renderAdminWarga(view) {
   var list = [];
   try { list = await loadWargaList(); } catch (e) { toast('Gagal memuat warga: ' + e.message, false); }
   if (!Array.isArray(list)) list = [];
+  adminWargaListCache = list;
+  adminDeleteRequestCount = countDeleteRequests(list);
   lastLive.warga = wargaKey(list);
   view.innerHTML = '<h1>Warga</h1>' + (list.length ? list.map(function (w) {
     var st = w.status || '';
     // FITUR: Foto profil warga — foto di daftar warga (termasuk yang
     // menunggu verifikasi); inisial bila warga belum pasang foto.
     return '<div class="card"><div class="warga-row">' + avatarHtml(w, 'avatar-sm') + '<div class="warga-info"><b>' + esc(w.name) + '</b> <span class="status-pill">' + esc(st) + '</span>' +
+      // FITUR: Pengajuan hapus akun warga 2026-12-29 — penanda jelas;
+      // tombol hapus HANYA muncul untuk warga yang mengajukan sendiri.
+      (w.deleteRequestedAt ? ' <span class="delete-request-badge">Mengajukan hapus akun</span>' : '') +
       '<p class="muted">' + esc(w.phone) + ' · Blok ' + esc(w.blok) + ' No. ' + esc(w.houseNo) + (rejectReason(w) ? '<br>Alasan ditolak: ' + esc(rejectReason(w)) : '') +
       // FITUR: Aturan saldo — saldo + saldo harga spesial per warga.
       '<br>Saldo: <b>' + fmtRp(w.balance || 0) + '</b> · Saldo spesial: <b>' + fmtRp(w.specialBalance || 0) + '</b>' +
       (Number(w.specialBalance) > 0 && w.specialExpiresAt ? ' (sampai ' + esc(fmtDateOnly(w.specialExpiresAt)) + ')' : '') +
+      (w.deleteRequestedAt ? '<br>Pengajuan hapus akun: ' + esc(fmtDate(w.deleteRequestedAt)) : '') +
       '</p></div></div>' +
       '<div class="row">' +
       (isPending(w) ? '<button type="button" class="btn btn-small" onclick="approveWarga(' + w.id + ')">Setujui</button>' +
         '<button type="button" class="btn btn-danger btn-small" onclick="rejectWarga(' + w.id + ')">Tolak</button>' : '') +
       (isApproved(w) ? '<button type="button" class="btn btn-secondary btn-small" onclick="showWargaHistory(' + w.id + ')">Riwayat transaksi</button>' : '') +
+      (w.deleteRequestedAt
+        ? '<button type="button" class="btn btn-danger btn-small" onclick="approveDeleteWarga(' + w.id + ')">Setujui hapus</button>' +
+          '<button type="button" class="btn btn-secondary btn-small" onclick="rejectDeleteWarga(' + w.id + ')">Tolak pengajuan</button>'
+        : '') +
       '</div></div>';
   }).join('') : '<div class="card"><p>Belum ada warga terdaftar.</p></div>');
 }
@@ -1121,6 +1146,68 @@ function rejectWarga(id) {
   openReasonModal('Tolak pendaftaran warga', async function (reason) {
     try { await api('/admin/warga/' + id + '/reject', { method: 'POST', body: { reason: reason } }); toast('Pendaftaran warga ditolak.'); render(); }
     catch (err) { toast('Gagal menolak: ' + err.message, false); }
+  });
+}
+// FITUR: Pengajuan hapus akun warga 2026-12-29 — setujui = akun
+// terhapus permanen (server menolak bila saldo/top-up pending/pesanan
+// belum selesai); tolak = pengajuan hilang, akun tetap aktif.
+function findAdminWarga(id) {
+  return adminWargaListCache.find(function (w) { return String(w.id) === String(id); }) || {};
+}
+function approveDeleteWarga(id) {
+  var w = findAdminWarga(id);
+  var balance = Number(w.balance) || 0;
+  var message = 'Akun ' + (w.name || ('Warga #' + id)) + ' (' + (w.phone || '') + ') akan terhapus permanen sesuai pengajuannya. ' +
+    'Riwayat pesanan dan penjualan lama tetap tersimpan. Tindakan ini tidak bisa dibatalkan.';
+  if (balance <= 0) {
+    openConfirmModal({
+      title: 'Setujui hapus akun?',
+      message: message,
+      confirmText: 'Ya, setujui hapus',
+      cancelText: 'Tidak jadi',
+      onConfirm: function () { return doApproveDeleteWarga(id, false); }
+    });
+    return;
+  }
+  // FITUR: Pengajuan hapus akun 2026-12-29 — sisa saldo bisa diambil
+  // warga di tempat; tombol setujui baru aktif setelah Admin mencentang
+  // konfirmasi saldo sudah diambil (server juga memvalidasi flag-nya).
+  openModal('<h2>Setujui hapus akun?</h2>' +
+    '<p>' + esc(message) + '</p>' +
+    '<p>Sisa saldo warga ini: <b>' + fmtRp(balance) + '</b></p>' +
+    '<label style="display:flex;gap:8px;align-items:flex-start">' +
+    '<input type="checkbox" id="balanceTakenCheck" style="width:auto;margin-top:3px" ' +
+    'onchange="document.getElementById(\'approveDeleteBtn\').disabled = !this.checked">' +
+    '<span>Saldo sudah diambil warga di tempat</span></label>' +
+    '<button type="button" class="btn btn-danger btn-block" id="approveDeleteBtn" disabled ' +
+    'onclick="doApproveDeleteWarga(' + id + ', true)">Ya, setujui hapus</button>' +
+    '<button type="button" class="btn btn-secondary btn-block" onclick="closeModal()">Tidak jadi</button>',
+    { confirm: true, hideClose: true });
+}
+async function doApproveDeleteWarga(id, balanceTakenConfirmed) {
+  closeModal();
+  try {
+    await api('/admin/warga/' + id + '/approve-delete', {
+      method: 'POST', body: { balanceTakenConfirmed: !!balanceTakenConfirmed }
+    });
+    toast('Akun warga terhapus.');
+    render();
+  } catch (err) { toast('Belum bisa dihapus: ' + err.message, false); }
+}
+function rejectDeleteWarga(id) {
+  var w = findAdminWarga(id);
+  openConfirmModal({
+    title: 'Tolak pengajuan hapus akun?',
+    message: 'Pengajuan ' + (w.name || ('Warga #' + id)) + ' (' + (w.phone || '') + ') ditolak. Akunnya tetap aktif normal dan bisa mengajukan lagi nanti.',
+    confirmText: 'Ya, tolak pengajuan',
+    cancelText: 'Tidak jadi',
+    onConfirm: async function () {
+      try {
+        await api('/admin/warga/' + id + '/reject-delete', { method: 'POST', body: {} });
+        toast('Pengajuan hapus akun ditolak.');
+        render();
+      } catch (err) { toast('Gagal menolak pengajuan: ' + err.message, false); }
+    }
   });
 }
 async function showWargaHistory(id) {

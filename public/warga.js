@@ -75,6 +75,9 @@ async function refreshWarga() {
   try {
     var r = await api('/login', { method: 'POST', body: { phone: warga.phone } });
     if (r.found && r.warga) { warga = r.warga; saveLocal(); }
+    // FITUR: Pengajuan hapus akun 2026-12-29 — akun sudah terhapus
+    // (pengajuan disetujui Admin): keluar dari HP ini juga.
+    else if (r && r.found === false) { warga = null; cart = []; saveLocal(); }
   } catch (e) {}
 }
 
@@ -124,6 +127,9 @@ async function pollLive() {
     if (r && r.found && r.warga) {
       var wk = wargaKey([r.warga]);
       if (wk !== lastLive.warga) { warga = r.warga; saveLocal(); lastLive.warga = wk; render(); return; }
+    } else if (r && r.found === false) {
+      // FITUR: Pengajuan hapus akun 2026-12-29 — akun terhapus: keluar lokal.
+      warga = null; cart = []; saveLocal(); render(); return;
     }
     if (!isApproved(warga)) return;
     // Lencana chat belum dibaca.
@@ -957,7 +963,47 @@ function renderAccount(view) {
           ? '<button type="button" class="btn btn-secondary btn-block" onclick="openWargaPasskeyRemove()">Hapus sidik jari</button>'
           : '')
       : '<p class="muted">Browser ini tidak mendukung sidik jari</p>') +
+    // FITUR: Pengajuan hapus akun warga 2026-12-29 — hanya warga sendiri
+    // yang bisa mengajukan dari sini; Admin menyetujui/menolaknya.
+    (warga.deleteRequestedAt
+      ? '<div class="notice error">Pengajuan hapus akun menunggu persetujuan Admin (diajukan ' +
+        esc(fmtDate(warga.deleteRequestedAt)) + '). Akun masih aktif sampai Admin menyetujui.' +
+        (Number(warga.balance) > 0
+          ? ' Sisa saldomu sebesar <b>' + fmtRp(Number(warga.balance)) + '</b> bisa diambil di toko sebelum akun dihapus.'
+          : '') + '</div>' +
+        '<button type="button" class="btn btn-secondary btn-block" onclick="cancelDeleteAccountRequest()">Batalkan pengajuan</button>'
+      : '<button type="button" class="btn btn-danger btn-block" onclick="openDeleteAccountRequest()">Ajukan hapus akun</button>') +
     '<button type="button" class="btn btn-secondary btn-block" onclick="logout()">Log Out</button></div>';
+}
+
+// FITUR: Pengajuan hapus akun warga 2026-12-29
+function openDeleteAccountRequest() {
+  var balance = Number(warga.balance) || 0;
+  openConfirmModal({
+    title: 'Ajukan hapus akun?',
+    message: 'Pengajuan ini dikirim ke Admin. Setelah disetujui Admin, akunmu terhapus permanen dan tidak bisa dipakai lagi (nomor HP bisa didaftarkan ulang sebagai akun baru).' +
+      (balance > 0
+        ? ' Sisa saldomu sebesar ' + fmtRp(balance) + ' bisa diambil di toko sebelum akun dihapus.'
+        : ''),
+    confirmText: 'Ya, ajukan hapus akun',
+    cancelText: 'Tidak jadi',
+    onConfirm: async function () {
+      try {
+        var r = await api('/warga/' + warga.id + '/delete-request', { method: 'POST', body: {} });
+        warga.deleteRequestedAt = r.deleteRequestedAt; saveLocal();
+        toast('Pengajuan hapus akun terkirim. Menunggu persetujuan Admin.');
+        render();
+      } catch (err) { toast('Gagal mengajukan: ' + err.message, false); }
+    }
+  });
+}
+async function cancelDeleteAccountRequest() {
+  try {
+    await api('/warga/' + warga.id + '/delete-request/cancel', { method: 'POST', body: {} });
+    warga.deleteRequestedAt = null; saveLocal();
+    toast('Pengajuan hapus akun dibatalkan.');
+    render();
+  } catch (err) { toast('Gagal membatalkan pengajuan: ' + err.message, false); }
 }
 
 // ---------- Start ----------

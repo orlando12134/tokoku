@@ -423,7 +423,10 @@ function productsKey() {
 function wargaKey(list) {
   return JSON.stringify((list || []).map(function (w) {
     return [w.id, w.name, w.phone, w.blok, w.houseNo, w.status, w.rejectReason || null, w.balance, w.photoHash || null,
-      (w.specialBalance === undefined ? null : w.specialBalance), w.specialExpiresAt || null];
+      (w.specialBalance === undefined ? null : w.specialBalance), w.specialExpiresAt || null,
+      // FITUR: Pengajuan hapus akun 2026-12-29 — perubahan status pengajuan
+      // harus terdeteksi polling (menu Akun warga + daftar warga Admin).
+      w.deleteRequestedAt || null];
   }));
 }
 function ordersKey(orders) {

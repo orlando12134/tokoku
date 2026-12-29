@@ -121,6 +121,8 @@ small, .muted { color: var(--muted); }
 .product-price { font-weight: 800; color: var(--green-dark); }
 .product-special { color: var(--gold); font-weight: 700; font-size: 13px; }
 .stock-empty-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #fee2e2; color: var(--red); font-size: 12px; font-weight: 800; }
+/* FITUR: Pengajuan hapus akun warga 2026-12-29 — penanda di daftar warga Admin */
+.delete-request-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #fee2e2; color: var(--red); font-size: 12px; font-weight: 800; }
 .product-card.stock-empty img, .kasir-item.stock-empty img { opacity: .45; filter: grayscale(.5); }
 .qty-row button:disabled, .detail-qty-row button:disabled { opacity: .45; cursor: not-allowed; }
 .qty-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: auto; padding-top: 8px; }
