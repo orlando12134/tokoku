@@ -127,7 +127,22 @@ small, .muted { color: var(--muted); }
 .qty-row button:disabled, .detail-qty-row button:disabled { opacity: .45; cursor: not-allowed; }
 .qty-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: auto; padding-top: 8px; }
 .qty-row button { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: #fff; font-weight: 800; }
-.qty-row .btn { width: auto; height: auto; flex: none; }
+/* PERBAIKAN BUG (2026-12-29): tombol "+ Keranjang" (.btn di .qty-row)
+   tampil putih-di-atas-putih karena .qty-row button mengalahkan latar
+   hijau .btn sedangkan warna tulisan putih tetap berlaku. Kembalikan
+   latar hijau + tulisan putih, dan buat tombolnya selebar kartu
+   (baris sendiri di bawah tombol −/+) supaya gampang ditekan di HP. */
+.qty-row .btn, .detail-qty-row .btn {
+  width: auto; height: auto; min-height: 36px;
+  background: var(--green); color: #fff; border-color: transparent;
+  white-space: nowrap;
+}
+.qty-row .btn { flex: 1 1 100%; margin-left: 0; }
+.qty-row .btn:hover, .detail-qty-row .btn:hover { background: var(--green-dark); }
+/* Stok habis: tombol redup abu-abu, tulisan tetap terbaca. */
+.qty-row .btn:disabled, .detail-qty-row .btn:disabled {
+  opacity: 1; background: #e5e7eb; color: #6b7280; border-color: var(--line);
+}
 
 /* Bilah keranjang melayang: tampil UTUH di atas nav bawah + gesture bar HP */
 .cart-bar {
