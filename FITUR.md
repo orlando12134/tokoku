@@ -373,3 +373,7 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Persetujuan tetap ditolak bila warga masih punya top-up menunggu atau pesanan belum selesai (Baru/Diproses/Sedang diantar); pengajuan tetap ada sampai beres
 - [x] Setelah disetujui akun terhapus permanen: tidak bisa login/sidik jari lagi, hilang dari daftar warga/kasir/chat, nomor HP bisa didaftarkan ulang; riwayat pesanan, penjualan kasir, struk, dan keuntungan lama tetap tampil dengan nama pembelinya
 - [x] Penolakan Admin membuat pengajuan hilang dan akun tetap aktif normal; warga bisa mengajukan lagi nanti
+
+## Perbaikan tombol "+ Keranjang" tidak kelihatan (2026-12-29)
+- [x] Tombol "+ Keranjang" di kartu etalase Belanja warga tampil jelas lagi: latar hijau, tulisan putih terbaca, selebar kartu di bawah tombol −/+ supaya gampang ditekan (sebelumnya tampil sebagai kotak putih kosong, tulisan putih di atas latar putih)
+- [x] Barang stok habis: tombol "+ Keranjang" nonaktif berwarna abu-abu redup, tulisannya tetap terbaca; tombol −/+ tidak berubah
