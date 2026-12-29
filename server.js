@@ -240,6 +240,10 @@ function adminProtected(pathname, method) {
   if (pathname === '/api/admin/warga' && method === 'GET') return true;
   if (pathname === '/api/admin/warga/lite' && method === 'GET') return true;
   if (/^\/api\/admin\/warga\/\d+\/(approve|reject|history)$/.test(pathname)) return true;
+  // FITUR: Pengajuan hapus akun warga 2026-12-29 — Admin hanya bisa
+  // menyetujui/menolak pengajuan yang dibuat warga itu sendiri; tidak
+  // ada endpoint hapus sepihak. Wajib sesi Admin (kasir 401).
+  if (/^\/api\/admin\/warga\/\d+\/(approve-delete|reject-delete)$/.test(pathname) && method === 'POST') return true;
   if (pathname === '/api/topup/pending' && method === 'GET') return true;
   if (/^\/api\/topup\/\d+\/(approve|reject)$/.test(pathname) && method === 'POST') return true;
   if (pathname === '/api/orders' && method === 'GET') return true;
@@ -530,8 +534,12 @@ async function wargaLoginOut(warga) {
   const clean = { ...warga };
   delete clean.photo; // bytes foto tidak dikirim; klien pakai photoHash
   delete clean.photo_hash; // kolom internal server
+  delete clean.delete_requested_at; // dikirim sebagai deleteRequestedAt
   return {
     ...clean, photoHash: warga.photo_hash || imgHash(warga.photo),
+    // FITUR: Pengajuan hapus akun 2026-12-29 — status pengajuan ikut
+    // respons login/polling supaya menu Akun selalu segar.
+    deleteRequestedAt: warga.delete_requested_at || null,
     passkeyEnabled: !!(pk && Number(pk.c) > 0),
     specialBalance: info.specialBalance,
     specialExpiresAt: info.specialExpiresAt,
@@ -652,11 +660,11 @@ function imgHash(s) {
 const PRODUCT_COLS = 'id, name, price, specialPrice, stock, category, visible, image_hash';
 const PRODUCT_COLS_ADMIN = PRODUCT_COLS + ', cost_price, barcode';
 const PRODUCT_COLS_KASIR = PRODUCT_COLS + ', barcode';
-const WARGA_COLS = 'id, name, phone, blok, houseNo, status, rejectReason, balance, photo_hash, createdAt';
+const WARGA_COLS = 'id, name, phone, blok, houseNo, status, rejectReason, balance, photo_hash, delete_requested_at, createdAt';
 const TOPUP_COLS = 'id, wargaId, amount, method, status, rejectReason, proof_hash, createdAt';
 const MESSAGE_COLS_LITE = 'id, wargaId, sender, text, image_hash, createdAt, readByAdmin, readByWarga';
 const ORDER_COLS = 'id, wargaId, wargaName, items, subtotal, deliveryFee, total, payment, method, slot, note, status, createdAt';
-const SALE_COLS = 'id, payment_method, warga_id, total, paid_amount, change_amount, status, created_at';
+const SALE_COLS = 'id, payment_method, warga_id, warga_name, total, paid_amount, change_amount, status, created_at';
 const SALE_ITEM_COLS = 'id, sale_id, product_id, name, price, cost_price, qty, image_hash';
 function publicProduct(p, lite) {
   if (!p) return p;
@@ -720,17 +728,19 @@ async function storeImage(dataUrl, ex) {
 // photoHash dari kolom photo_hash, kolom internal tidak dikirim.
 function wargaOut(w) {
   if (!w) return w;
-  const out = { ...w, photoHash: w.photo_hash || imgHash(w.photo) };
+  const out = { ...w, photoHash: w.photo_hash || imgHash(w.photo), deleteRequestedAt: w.delete_requested_at || null };
   delete out.photo;
   delete out.photo_hash;
+  delete out.delete_requested_at;
   return out;
 }
 // Warga full (endpoint lama yang memang mengembalikan bytes foto):
 // photo tetap disertakan, photoHash dari kolom.
 function withWargaHash(w) {
   if (!w) return w;
-  const out = { ...w, photoHash: w.photo_hash || imgHash(w.photo) };
+  const out = { ...w, photoHash: w.photo_hash || imgHash(w.photo), deleteRequestedAt: w.delete_requested_at || null };
   delete out.photo_hash;
+  delete out.delete_requested_at;
   return out;
 }
 // Top-up tanpa bytes bukti: proofHash dari kolom proof_hash.
@@ -1051,6 +1061,31 @@ async function initDb() {
     'ALTER TABLE messages ADD COLUMN image_hash TEXT NULL',
   ]) {
     try { await client.execute(ddl); } catch { /* kolom hash sudah ada */ }
+  }
+
+  // FITUR: Pengajuan hapus akun warga 2026-12-29 — migrasi AMAN:
+  // warga.delete_requested_at (nullable; NULL = tidak mengajukan) dan
+  // snapshot nama pembeli sales.warga_name (nullable) supaya riwayat/
+  // struk penjualan saldo tetap menampilkan nama walau akun warganya
+  // sudah terhapus. Penjualan lama di-backfill sekali dari tabel warga
+  // (flag salesWargaNameBackfilled); penjualan baru snapshot-nya
+  // ditulis endpoint penjualan. Pesanan online sudah punya snapshot
+  // orders.wargaName sejak awal.
+  try {
+    await client.execute('ALTER TABLE warga ADD COLUMN delete_requested_at TEXT NULL');
+  } catch { /* kolom delete_requested_at sudah ada */ }
+  try {
+    await client.execute('ALTER TABLE sales ADD COLUMN warga_name TEXT NULL');
+  } catch { /* kolom warga_name sudah ada */ }
+  const saleNameBackfilled = await qOne("SELECT value FROM settings WHERE key = 'salesWargaNameBackfilled'");
+  if (!saleNameBackfilled) {
+    try {
+      await run(
+        'UPDATE sales SET warga_name = (SELECT name FROM warga WHERE warga.id = sales.warga_id) ' +
+        'WHERE warga_name IS NULL AND warga_id IS NOT NULL'
+      );
+      await run("INSERT OR IGNORE INTO settings (key, value) VALUES ('salesWargaNameBackfilled', '1')");
+    } catch (e) { console.error('Backfill nama pembeli penjualan gagal:', e.message); }
   }
 
   // FITUR: Skala 2026-11-14 — backfill tabel images dari gambar yang sudah
@@ -2213,6 +2248,33 @@ async function handleApi(req, res, pathname, query) {
     return sendJson(res, 200, wargaOut(warga));
   }
 
+  // FITUR: Pengajuan hapus akun warga 2026-12-29 — HANYA warga itu
+  // sendiri yang bisa mengajukan (menu Akun); Admin tidak punya tombol
+  // hapus sepihak, hanya menyetujui/menolak pengajuan ini. Mengikuti
+  // model identitas warga yang ada (API percaya wargaId; PIN/sesi warga
+  // ditunda pemilik) — model login tidak diubah.
+  const deleteRequestMatch = pathname.match(/^\/api\/warga\/(\d+)\/delete-request$/);
+  if (deleteRequestMatch && req.method === 'POST') {
+    const id = Number(deleteRequestMatch[1]);
+    const warga = await qOne('SELECT id, status, balance, delete_requested_at FROM warga WHERE id = ?', [id]);
+    if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
+    if (warga.status !== 'approved') return sendError(res, 400, 'Akun belum terverifikasi.');
+    // Mengajukan dua kali tidak menggandakan: cap waktu pertama dipertahankan.
+    if (!warga.delete_requested_at) {
+      await run('UPDATE warga SET delete_requested_at = ? WHERE id = ?', [nowIso(), id]);
+    }
+    const fresh = await qOne('SELECT delete_requested_at FROM warga WHERE id = ?', [id]);
+    return sendJson(res, 200, { ok: true, deleteRequestedAt: fresh.delete_requested_at });
+  }
+  const deleteRequestCancelMatch = pathname.match(/^\/api\/warga\/(\d+)\/delete-request\/cancel$/);
+  if (deleteRequestCancelMatch && req.method === 'POST') {
+    const id = Number(deleteRequestCancelMatch[1]);
+    const warga = await qOne('SELECT id FROM warga WHERE id = ?', [id]);
+    if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
+    await run('UPDATE warga SET delete_requested_at = NULL WHERE id = ?', [id]);
+    return sendJson(res, 200, { ok: true, deleteRequestedAt: null });
+  }
+
   // ---- Admin: kelola warga -------------------------------------------------
   if (pathname === '/api/admin/warga' && req.method === 'GET') {
     // Endpoint full lama: bytes foto memang dikembalikan di sini saja.
@@ -2243,6 +2305,7 @@ async function handleApi(req, res, pathname, query) {
         id: w.id, name: w.name, phone: w.phone, blok: w.blok,
         houseNo: w.houseNo, status: w.status, rejectReason: w.rejectReason,
         balance: w.balance, createdAt: w.createdAt,
+        deleteRequestedAt: w.delete_requested_at || null,
         specialBalance: info.specialBalance, specialExpiresAt: info.specialExpiresAt,
         photoHash: w.photo_hash || null,
       };
@@ -2265,6 +2328,80 @@ async function handleApi(req, res, pathname, query) {
     const reason = String(b.reason || '').trim();
     if (!reason) return sendError(res, 400, 'Alasan penolakan wajib diisi');
     await run("UPDATE warga SET status='rejected', rejectReason=? WHERE id=?", [reason, id]);
+    return sendJson(res, 200, wargaOut(await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE id = ?', [id])));
+  }
+  // FITUR: Pengajuan hapus akun warga 2026-12-29 — persetujuan Admin =
+  // penghapusan permanen, HANYA untuk warga yang mengajukan sendiri
+  // (tanpa pengajuan ditolak 400; tidak ada hapus sepihak). Pengaman:
+  // top-up pending / pesanan belum selesai -> persetujuan ditolak 400
+  // dan pengajuan tetap ada. Saldo masih ada TIDAK memblokir: sisa
+  // saldo bisa diambil warga di tempat (keputusan Andrik 2026-12-29),
+  // tapi Admin wajib mengirim konfirmasi balanceTakenConfirmed=true
+  // (centang "Saldo sudah diambil warga di tempat" di modal Admin);
+  // tanpa konfirmasi itu persetujuan bersaldo ditolak 400. Yang dihapus dalam
+  // satu transaksi: baris warga, lot saldo, passkey, chat, riwayat
+  // top-up akun itu. Pesanan lama + penjualan kasir + struk +
+  // keuntungan TIDAK dihapus (snapshot nama pembeli dipertahankan).
+  const wargaApproveDeleteMatch = pathname.match(/^\/api\/admin\/warga\/(\d+)\/approve-delete$/);
+  if (wargaApproveDeleteMatch && req.method === 'POST') {
+    const id = Number(wargaApproveDeleteMatch[1]);
+    const warga = await qOne(
+      'SELECT id, name, phone, balance, delete_requested_at FROM warga WHERE id = ?', [id]);
+    if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
+    if (!warga.delete_requested_at) {
+      return sendError(res, 400, 'Warga ini tidak mengajukan hapus akun.');
+    }
+    const body = await readBody(req).catch(function () { return {}; });
+    const balanceTaken = Number(warga.balance) || 0;
+    if (balanceTaken > 0 && !(body && body.balanceTakenConfirmed === true)) {
+      return sendError(res, 400,
+        'Saldo ' + warga.name + ' masih Rp' + balanceTaken.toLocaleString('id-ID') +
+        '. Sisa saldo bisa diambil warga di tempat — konfirmasi dulu bahwa saldo sudah diambil, baru pengajuan hapus akun bisa disetujui.');
+    }
+    const pendingTopup = await qOne(
+      "SELECT id FROM topups WHERE wargaId = ? AND status = 'pending' LIMIT 1", [id]);
+    if (pendingTopup) {
+      return sendError(res, 400,
+        warga.name + ' masih punya pengajuan top-up yang menunggu. Proses top-up itu dulu, baru pengajuan hapus akun bisa disetujui.');
+    }
+    const openOrder = await qOne(
+      "SELECT id, status FROM orders WHERE wargaId = ? AND status IN ('baru', 'diproses', 'diantar') ORDER BY id ASC LIMIT 1",
+      [id]);
+    if (openOrder) {
+      const label = { baru: 'Baru', diproses: 'Diproses', diantar: 'Sedang diantar' }[openOrder.status] || openOrder.status;
+      return sendError(res, 400,
+        warga.name + ' masih punya pesanan #' + openOrder.id + ' yang belum selesai (status ' + label +
+        '). Selesaikan atau batalkan pesanan itu dulu, baru pengajuan hapus akun bisa disetujui.');
+    }
+    await withTransaction(async (tx) => {
+      // Snapshot nama pembeli penjualan lama yang belum punya (jaring
+      // pengaman di luar backfill start) sebelum baris warga hilang.
+      await run('UPDATE sales SET warga_name = ? WHERE warga_id = ? AND warga_name IS NULL',
+        [warga.name, id], tx);
+      await run('DELETE FROM messages WHERE wargaId = ?', [id], tx);
+      await run('DELETE FROM warga_passkeys WHERE warga_id = ?', [id], tx);
+      await run('DELETE FROM balance_lots WHERE warga_id = ?', [id], tx);
+      await run('DELETE FROM topups WHERE wargaId = ?', [id], tx);
+      await run('DELETE FROM warga WHERE id = ?', [id], tx);
+    });
+    if (balanceTaken > 0) {
+      console.log('Hapus akun warga #' + warga.id + ' (' + warga.name + '): saldo Rp' +
+        balanceTaken.toLocaleString('id-ID') + ' sudah diambil warga di tempat.');
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      deleted: { id: warga.id, name: warga.name, phone: warga.phone, balanceTaken: balanceTaken },
+    });
+  }
+  const wargaRejectDeleteMatch = pathname.match(/^\/api\/admin\/warga\/(\d+)\/reject-delete$/);
+  if (wargaRejectDeleteMatch && req.method === 'POST') {
+    const id = Number(wargaRejectDeleteMatch[1]);
+    const warga = await qOne('SELECT id, delete_requested_at FROM warga WHERE id = ?', [id]);
+    if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
+    if (!warga.delete_requested_at) {
+      return sendError(res, 400, 'Warga ini tidak mengajukan hapus akun.');
+    }
+    await run('UPDATE warga SET delete_requested_at = NULL WHERE id = ?', [id]);
     return sendJson(res, 200, wargaOut(await qOne('SELECT ' + WARGA_COLS + ' FROM warga WHERE id = ?', [id])));
   }
   // FITUR: Riwayat warga — profil + pesanan + top-up + total belanja
@@ -2874,9 +3011,9 @@ async function handleApi(req, res, pathname, query) {
         consumption = await consumeBalanceLots(warga.id, total, tx);
       }
       const info = await run(
-        'INSERT INTO sales (payment_method, warga_id, total, paid_amount, change_amount, status, created_at, balance_lot_consumption) ' +
-        "VALUES (?, ?, ?, ?, ?, 'selesai', ?, ?)",
-        [paymentMethod, warga ? warga.id : null, total, paidAmount, changeAmount, nowIso(),
+        'INSERT INTO sales (payment_method, warga_id, warga_name, total, paid_amount, change_amount, status, created_at, balance_lot_consumption) ' +
+        "VALUES (?, ?, ?, ?, ?, ?, 'selesai', ?, ?)",
+        [paymentMethod, warga ? warga.id : null, warga ? warga.name : null, total, paidAmount, changeAmount, nowIso(),
           consumption ? JSON.stringify(consumption) : null],
         tx
       );
@@ -2918,7 +3055,7 @@ async function handleApi(req, res, pathname, query) {
     const bounds = wibDayBounds(date);
     const sales = await q(
       'SELECT s.id, s.payment_method, s.warga_id, s.total, s.paid_amount, s.change_amount, ' +
-      's.status, s.created_at, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id ' +
+      's.status, s.created_at, COALESCE(s.warga_name, w.name) AS wargaName FROM sales s LEFT JOIN warga w ON w.id = s.warga_id ' +
       'WHERE s.created_at >= ? AND s.created_at < ? ORDER BY s.created_at DESC, s.id DESC',
       bounds
     );
@@ -2944,7 +3081,7 @@ async function handleApi(req, res, pathname, query) {
     const includeCost = await requireAdmin(req);
     return sendJson(res, 200, {
       date,
-      sales: sales.map(function (s) { return saleOut(s, itemsBySale[s.id] || [], s.warga_name, includeCost); }),
+      sales: sales.map(function (s) { return saleOut(s, itemsBySale[s.id] || [], s.wargaName, includeCost); }),
       totals,
     });
   }
@@ -2978,10 +3115,10 @@ async function handleApi(req, res, pathname, query) {
     });
     const updated = await qOne(
       'SELECT s.id, s.payment_method, s.warga_id, s.total, s.paid_amount, s.change_amount, ' +
-      's.status, s.created_at, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
+      's.status, s.created_at, COALESCE(s.warga_name, w.name) AS wargaName FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
       [id]
     );
-    return sendJson(res, 200, { ok: true, sale: saleOut(updated, items, updated.warga_name, await requireAdmin(req)) });
+    return sendJson(res, 200, { ok: true, sale: saleOut(updated, items, updated.wargaName, await requireAdmin(req)) });
   }
 
   // FITUR: Struk penjualan kasir — halaman HTML gaya kertas thermal +
@@ -2990,7 +3127,7 @@ async function handleApi(req, res, pathname, query) {
   if (saleStrukMatch && req.method === 'GET') {
     const sale = await qOne(
       'SELECT s.id, s.payment_method, s.warga_id, s.total, s.paid_amount, s.change_amount, ' +
-      's.status, s.created_at, w.name AS warga_name FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
+      's.status, s.created_at, COALESCE(s.warga_name, w.name) AS wargaName FROM sales s LEFT JOIN warga w ON w.id = s.warga_id WHERE s.id = ?',
       [Number(saleStrukMatch[1])]
     );
     if (!sale) return sendError(res, 404, 'Penjualan tidak ditemukan');
@@ -3025,7 +3162,7 @@ async function handleApi(req, res, pathname, query) {
   <hr>
   <p>No. Penjualan: #${sale.id}<br>
   Tanggal: ${escHtml(tanggal)}<br>
-  ${sale.warga_name ? 'Pembeli: ' + escHtml(sale.warga_name) + '<br>' : ''}
+  ${sale.wargaName ? 'Pembeli: ' + escHtml(sale.wargaName) + '<br>' : ''}
   Cara bayar: ${methodLabel}${sale.status === 'batal' ? '<br><strong>*** DIBATALKAN ***</strong>' : ''}</p>
   <hr>
   <table>${rowsHtml}</table>

@@ -363,3 +363,13 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Angka sisa stok tidak lagi ditampilkan ke warga di kartu etalase, detail barang, pesan toast ("Stok [nama] tidak cukup." tanpa angka), maupun pesan penolakan checkout; yang tampil hanya label "Stok habis" bila kosong, kategori tetap tampil seperti sebelumnya
 - [x] Barang tersembunyi tetap tidak tampil di warga apa pun stoknya; pesanan berisi barang stok 0 tetap ditolak server
 - [x] Kasir (tab Kasir Admin + aplikasi /kasir): barang stok 0 tetap tampil di grid dengan label "Stok habis", tombol tambah nonaktif, scan barcode menampilkan pesan stok habis dan tidak masuk keranjang; angka stok tetap tampil di Admin/kasir seperti sebelumnya
+
+## Pengajuan hapus akun warga (2026-12-29)
+- [x] Hanya warga sendiri yang bisa mengajukan hapus akun, dari menu Akun aplikasi warga (tombol "Ajukan hapus akun" + modal konfirmasi akibatnya); Admin tidak punya tombol hapus sepihak
+- [x] Selama pengajuan menunggu, menu Akun menampilkan status "Pengajuan hapus akun menunggu persetujuan Admin" + tombol "Batalkan pengajuan"; mengajukan dua kali tidak menggandakan
+- [x] Bila masih ada sisa saldo, warga diberi tahu jumlahnya dan bahwa sisa saldo bisa diambil di toko sebelum akun dihapus
+- [x] Di daftar warga Admin, pengajuan tampil dengan penanda "Mengajukan hapus akun" + badge angka di tab Warga; Admin bisa "Setujui hapus" atau "Tolak pengajuan" (konfirmasi menyebut nama + nomor HP); warga yang tidak mengajukan tidak ada tombol hapusnya
+- [x] Bila warga masih bersaldo, modal Admin menampilkan sisa saldonya dan tombol setujui baru aktif setelah Admin mencentang "Saldo sudah diambil warga di tempat" (server juga menolak persetujuan bersaldo tanpa konfirmasi itu)
+- [x] Persetujuan tetap ditolak bila warga masih punya top-up menunggu atau pesanan belum selesai (Baru/Diproses/Sedang diantar); pengajuan tetap ada sampai beres
+- [x] Setelah disetujui akun terhapus permanen: tidak bisa login/sidik jari lagi, hilang dari daftar warga/kasir/chat, nomor HP bisa didaftarkan ulang; riwayat pesanan, penjualan kasir, struk, dan keuntungan lama tetap tampil dengan nama pembelinya
+- [x] Penolakan Admin membuat pengajuan hilang dan akun tetap aktif normal; warga bisa mengajukan lagi nanti
