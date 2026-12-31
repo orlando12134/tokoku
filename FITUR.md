@@ -383,3 +383,10 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 ## Perbaikan tombol "+ Keranjang" tidak kelihatan (2026-12-29)
 - [x] Tombol "+ Keranjang" di kartu etalase Belanja warga tampil jelas lagi: latar hijau, tulisan putih terbaca, selebar kartu di bawah tombol −/+ supaya gampang ditekan (sebelumnya tampil sebagai kotak putih kosong, tulisan putih di atas latar putih)
 - [x] Barang stok habis: tombol "+ Keranjang" nonaktif berwarna abu-abu redup, tulisannya tetap terbaca; tombol −/+ tidak berubah
+
+## Menu Restok + daftar belanja di Admin (2026-12-31)
+- [x] Admin punya menu **Restok** (tab sesudah Barang, badge angka = jumlah barang perlu restok); navigasi bawah bisa digeser horizontal supaya 9 tab tetap tertekan di HP. Kartu "Stok menipis (≤ 1)" di Beranda kini membuka menu Restok ("Restok sekarang ›")
+- [x] Daftar perlu direstok hanya barang stok 0–1 (yang kosong paling atas, lalu sisa 1, urut nama), lengkap dengan foto kecil, nama, kategori, sisa stok, harga jual; barang tersembunyi ditandai "Disembunyikan" dan tetap boleh direstok; ada pencarian di daftar ini dan jumlah total barang perlu restok di atas
+- [x] Tiap barang ada kotak "Tambah" + tombol cepat +5/+10/+20; satu tombol besar "Simpan semua restok" menyimpan semua isian sekaligus (stok bertambah, bukan menimpa), lalu muncul ringkasan berapa barang + total pcs dan barang yang stoknya sudah di atas 1 hilang dari daftar; isian tidak hilang gara-gara pembaruan otomatis
+- [x] Isian jumlah yang tidak valid (0, negatif, pecahan, bukan angka) atau barang yang sudah tidak ada membatalkan seluruh simpan tanpa perubahan sebagian; hanya Admin yang bisa restok (kasir tidak bisa)
+- [x] Tombol "Daftar belanja" membuat daftar teks rapi per kategori (nama — sisa — beli: jumlah isian atau ___), bisa disalin (ada fallback salin manual) dan dicetak bersih untuk dibawa ke grosir/supplier

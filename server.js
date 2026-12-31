@@ -258,6 +258,9 @@ function adminProtected(pathname, method) {
   // pernah menyertakan harga modal.
   if (pathname === '/api/admin/products' && method === 'GET') return true;
   if (pathname === '/api/admin/products/lite' && method === 'GET') return true;
+  // FITUR: Menu Restok 2026-12-31 — tambah stok massal hanya Admin;
+  // tidak termasuk kasirAllowed sehingga sesi kasir ikut ditolak 401.
+  if (pathname === '/api/admin/restock' && method === 'POST') return true;
   // FITUR: Hapus barang permanen 2026-12-22 — hapus barang hanya Admin;
   // sesi kasir tidak termasuk kasirAllowed sehingga ikut ditolak 401.
   if (/^\/api\/admin\/products\/\d+$/.test(pathname) && method === 'DELETE') return true;
@@ -1920,6 +1923,63 @@ async function handleApi(req, res, pathname, query) {
       'SELECT ' + PRODUCT_COLS_ADMIN + ' FROM products ORDER BY name COLLATE NOCASE ASC'
     );
     return sendJson(res, 200, rows.map(function (p) { return adminProduct(p, true); }));
+  }
+  // FITUR: Menu Restok 2026-12-31 — tambah stok banyak barang sekaligus
+  // dari menu Restok Admin (wajib sesi Admin, lihat adminProtected; sesi
+  // kasir ditolak 401). Body: { items: [{ productId, qty }, ...] }.
+  // Stok BERTAMBAH sejumlah qty (bukan menimpa). Semua-atau-tidak-sama-
+  // sekali: seluruh isian divalidasi dulu, lalu diterapkan dalam satu
+  // transaksi — satu baris tidak valid / barang tidak ada membatalkan
+  // semuanya tanpa perubahan sebagian. Baris productId yang sama
+  // digabung jumlahnya. Respons hanya id/nama/jumlah/stok baru, tanpa
+  // harga modal/barcode.
+  if (pathname === '/api/admin/restock' && req.method === 'POST') {
+    const b = await readBody(req);
+    const items = b && Array.isArray(b.items) ? b.items : null;
+    if (!items || !items.length) {
+      return sendError(res, 400, 'Isi dulu jumlah restok minimal satu barang.');
+    }
+    if (items.length > 500) {
+      return sendError(res, 400, 'Terlalu banyak barang dalam satu restok (maksimal 500).');
+    }
+    const merged = new Map();
+    for (const it of items) {
+      const pid = it && typeof it === 'object' ? Number(it.productId) : NaN;
+      const qty = it && typeof it === 'object' ? Number(it.qty) : NaN;
+      // Ketat: bilangan bulat positif saja (0, negatif, pecahan, teks,
+      // boolean, null ditolak) — toInt() tidak dipakai karena memotong
+      // pecahan diam-diam.
+      if (!Number.isInteger(pid) || pid <= 0 ||
+          typeof it.qty === 'boolean' || it.qty === null || it.qty === '' ||
+          !Number.isInteger(qty) || qty <= 0 || qty > 100000) {
+        return sendError(res, 400, 'Jumlah restok harus bilangan bulat positif untuk setiap barang.');
+      }
+      merged.set(pid, (merged.get(pid) || 0) + qty);
+    }
+    let updated;
+    try {
+      updated = await withTransaction(async (tx) => {
+        const out = [];
+        for (const [pid, qty] of merged) {
+          const row = await qOne(
+            'SELECT id, name, stock FROM products WHERE id = ?', [pid], tx
+          );
+          if (!row) {
+            const err = new Error('Ada barang yang sudah tidak ditemukan. Muat ulang daftar restok, lalu coba lagi.');
+            err.status = 400;
+            throw err;
+          }
+          await run('UPDATE products SET stock = stock + ? WHERE id = ?', [qty, pid], tx);
+          out.push({ id: Number(row.id), name: row.name, added: qty, stock: Number(row.stock || 0) + qty });
+        }
+        return out;
+      });
+    } catch (err) {
+      if (err && err.status === 400) return sendError(res, 400, err.message);
+      throw err;
+    }
+    const totalQty = updated.reduce(function (s, u) { return s + u.added; }, 0);
+    return sendJson(res, 200, { ok: true, updated: updated, totalItems: updated.length, totalQty: totalQty });
   }
   if (pathname === '/api/products' && req.method === 'POST') {
     const b = await readBody(req);
