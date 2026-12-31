@@ -1173,6 +1173,14 @@ async function initDb() {
     'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
     ['specialPriceDays', '30']
   );
+  // FITUR: Saklar saldo warga 2026-12-31 — bawaan AKTIF supaya perilaku
+  // lama tidak berubah sebelum Admin mematikan dari Beranda. Mematikan
+  // saklar tidak menghapus saldo/lot warga; hanya top-up dan pembayaran
+  // saldo yang ditolak sampai saklar dinyalakan lagi.
+  await client.execute(
+    'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
+    ['saldoEnabled', '1']
+  );
 
   // FITUR: Aturan saldo 2026-12-21 — grandfather saldo lama: warga yang
   // sudah punya saldo sebelum fitur ini dipasang mendapat satu lot
@@ -1290,13 +1298,13 @@ function escHtml(s) {
 
 // ============================================================================
 // FITUR: Settings — baca/tulis (deliveryFee, freeShippingBalance, storeOpen,
-// minTopup, specialPriceDays)
+// minTopup, specialPriceDays, saldoEnabled)
 // ============================================================================
 async function getSettings() {
   const rows = await q('SELECT key, value FROM settings');
   const out = {
     deliveryFee: 2000, freeShippingBalance: 0, storeOpen: 1,
-    minTopup: 50000, specialPriceDays: 30,
+    minTopup: 50000, specialPriceDays: 30, saldoEnabled: 1,
   };
   // FITUR: Keamanan Admin — hanya kunci toko yang dikembalikan; kunci
   // admin_* (hash password, secret TOTP) TIDAK PERNAH keluar lewat API ini.
@@ -1309,14 +1317,15 @@ async function getSettings() {
 }
 
 async function setSettings(patch) {
-  const allowed = ['deliveryFee', 'freeShippingBalance', 'storeOpen', 'minTopup', 'specialPriceDays'];
+  const allowed = ['deliveryFee', 'freeShippingBalance', 'storeOpen', 'minTopup', 'specialPriceDays', 'saldoEnabled'];
   for (const key of allowed) {
     if (patch[key] !== undefined && patch[key] !== null) {
       const v = toInt(patch[key]);
       if (v === null) continue;
-      // freeShippingBalance & storeOpen hanya 0/1; nominal/hari tidak
-      // boleh negatif (0 = aturan nonaktif untuk minTopup/specialPriceDays).
-      const val = (key === 'freeShippingBalance' || key === 'storeOpen')
+      // freeShippingBalance, storeOpen & saldoEnabled hanya 0/1;
+      // nominal/hari tidak boleh negatif (0 = aturan nonaktif untuk
+      // minTopup/specialPriceDays).
+      const val = (key === 'freeShippingBalance' || key === 'storeOpen' || key === 'saldoEnabled')
         ? String(v ? 1 : 0) : String(Math.max(0, v));
       await run(
         'INSERT INTO settings (key, value) VALUES (?, ?) ' +
@@ -1327,6 +1336,12 @@ async function setSettings(patch) {
   }
   return getSettings();
 }
+
+// FITUR: Saklar saldo warga 2026-12-31 — pesan penolakan server yang
+// sama untuk top-up, pesanan saldo, dan penjualan kasir saldo saat
+// fitur dimatikan Admin. Harga spesial tetap boleh DITAMPILKAN ke warga
+// sebagai penarik minat, tetapi tidak bisa dibayar sampai fitur aktif.
+const SALDO_DISABLED_ERROR = 'Fitur saldo warga sedang nonaktif. Silakan bayar tunai atau QRIS.';
 
 // ============================================================================
 // FITUR: Aturan saldo 2026-12-21 — lot saldo + kelayakan harga spesial.
@@ -1759,6 +1774,9 @@ async function handleApi(req, res, pathname, query) {
   // dibutuhkan kasir (id, nama, saldo, saldo spesial, hash foto).
   if (pathname === '/api/kasir/warga/lite' && req.method === 'GET') {
     if (!(await requireKasirOrAdmin(req))) return sendError(res, 401, 'Sesi kasir tidak valid. Silakan login lagi.');
+    // Saklar saldo nonaktif: kasir tidak perlu (dan tidak boleh melihat)
+    // daftar saldo warga; penjualan saldo juga ditolak di /api/sales.
+    if ((await getSettings()).saldoEnabled === 0) return sendJson(res, 200, []);
     const rows = await q("SELECT id, name, balance, photo_hash FROM warga WHERE status = 'approved' ORDER BY name COLLATE NOCASE ASC, id ASC");
     const specialMap = await specialBalanceMap();
     return sendJson(res, 200, rows.map(function (w) {
@@ -2412,14 +2430,18 @@ async function handleApi(req, res, pathname, query) {
       return sendError(res, 400, 'Warga ini tidak mengajukan hapus akun.');
     }
     const body = await readBody(req).catch(function () { return {}; });
-    const balanceTaken = Number(warga.balance) || 0;
+    // Saklar saldo nonaktif: saldo simulasi lama tidak menghalangi dan
+    // konfirmasi saldo-diambil tidak diminta; top-up pending yang belum
+    // bisa diproses selama fitur mati juga tidak menghalangi.
+    const saldoEnabled = (await getSettings()).saldoEnabled !== 0;
+    const balanceTaken = saldoEnabled ? (Number(warga.balance) || 0) : 0;
     if (balanceTaken > 0 && !(body && body.balanceTakenConfirmed === true)) {
       return sendError(res, 400,
         'Saldo ' + warga.name + ' masih Rp' + balanceTaken.toLocaleString('id-ID') +
         '. Sisa saldo bisa diambil warga di tempat — konfirmasi dulu bahwa saldo sudah diambil, baru pengajuan hapus akun bisa disetujui.');
     }
-    const pendingTopup = await qOne(
-      "SELECT id FROM topups WHERE wargaId = ? AND status = 'pending' LIMIT 1", [id]);
+    const pendingTopup = saldoEnabled ? await qOne(
+      "SELECT id FROM topups WHERE wargaId = ? AND status = 'pending' LIMIT 1", [id]) : null;
     if (pendingTopup) {
       return sendError(res, 400,
         warga.name + ' masih punya pengajuan top-up yang menunggu. Proses top-up itu dulu, baru pengajuan hapus akun bisa disetujui.');
@@ -2507,6 +2529,10 @@ async function handleApi(req, res, pathname, query) {
     }
     const warga = await qOne('SELECT id FROM warga WHERE id = ?', [wargaId]);
     if (!warga) return sendJson(res, 404, { ok: false, error: 'Warga tidak ditemukan' });
+    // Saklar saldo nonaktif: server menolak top-up baru (bukan hanya UI).
+    if ((await getSettings()).saldoEnabled === 0) {
+      return sendJson(res, 400, { ok: false, error: SALDO_DISABLED_ERROR });
+    }
     // FITUR: Aturan saldo 2026-12-21 — minimal top-up (pengaturan Admin,
     // default Rp50.000; 0 = tanpa minimal) supaya dana yang masuk cukup
     // untuk diputar, bukan top-up pas-pasan sesaat sebelum belanja.
@@ -2569,6 +2595,12 @@ async function handleApi(req, res, pathname, query) {
     if (topup.status !== 'pending') {
       return sendError(res, 400, 'Top-up sudah diproses sebelumnya');
     }
+    // Saklar saldo nonaktif: persetujuan top-up ditolak sampai fitur
+    // dinyalakan lagi (penolakan top-up tetap boleh untuk membersihkan
+    // antrean; data top-up/saldo lama tidak dihapus).
+    if ((await getSettings()).saldoEnabled === 0) {
+      return sendError(res, 400, SALDO_DISABLED_ERROR);
+    }
     // FITUR: Approve top-up menambah saldo warga (atomik) + membuat lot
     // saldo sebesar nominalnya: harga spesial berlaku selama masa berlaku
     // (pengaturan Admin, default 30 hari) sejak persetujuan ini; mengubah
@@ -2597,6 +2629,9 @@ async function handleApi(req, res, pathname, query) {
   }
   const balanceMatch = pathname.match(/^\/api\/warga\/(\d+)\/balance$/);
   if (balanceMatch && req.method === 'GET') {
+    if ((await getSettings()).saldoEnabled === 0) {
+      return sendError(res, 400, SALDO_DISABLED_ERROR);
+    }
     const warga = await qOne('SELECT balance FROM warga WHERE id = ?', [Number(balanceMatch[1])]);
     if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
     const info = await specialBalanceInfo(Number(balanceMatch[1]));
@@ -2609,6 +2644,9 @@ async function handleApi(req, res, pathname, query) {
   // FITUR: Status top-up warga — untuk menyembunyikan form bila ada pending
   const topupStatusMatch = pathname.match(/^\/api\/warga\/(\d+)\/topup-status$/);
   if (topupStatusMatch && req.method === 'GET') {
+    if ((await getSettings()).saldoEnabled === 0) {
+      return sendError(res, 400, SALDO_DISABLED_ERROR);
+    }
     const warga = await qOne('SELECT id FROM warga WHERE id = ?', [Number(topupStatusMatch[1])]);
     if (!warga) return sendError(res, 404, 'Warga tidak ditemukan');
     const pending = await qOne(
@@ -2642,6 +2680,9 @@ async function handleApi(req, res, pathname, query) {
       return sendJson(res, 400, { ok: false, error: 'Jam antar/ambil tidak valid' });
     }
     const settings = await getSettings();
+    if (payment === 'saldo' && settings.saldoEnabled === 0) {
+      return sendJson(res, 400, { ok: false, error: SALDO_DISABLED_ERROR });
+    }
     if (settings.storeOpen === 0) {
       return sendJson(res, 400, { ok: false, error: 'Toko sedang tutup, pesanan belum bisa dibuat' });
     }
@@ -2988,6 +3029,9 @@ async function handleApi(req, res, pathname, query) {
       return sendJson(res, 400, { ok: false, error: 'Cara bayar tidak valid (tunai/qris/saldo)' });
     }
     if (!itemsReq.length) return sendJson(res, 400, { ok: false, error: 'Keranjang kasir masih kosong' });
+    if (paymentMethod === 'saldo' && (await getSettings()).saldoEnabled === 0) {
+      return sendJson(res, 400, { ok: false, error: SALDO_DISABLED_ERROR });
+    }
     // Gabungkan baris barang yang sama supaya cek stok memakai jumlah total.
     const qtyByProduct = new Map();
     for (const it of itemsReq) {
