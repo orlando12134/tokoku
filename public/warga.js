@@ -1006,8 +1006,173 @@ async function cancelDeleteAccountRequest() {
   } catch (err) { toast('Gagal membatalkan pengajuan: ' + err.message, false); }
 }
 
+// ===== Tahun Baru 2027 — kembang api bergerak di banner warga =====
+// Pilihan Andrik 2026-12-31 (desain "Malam Kembang Api" + "Kasih gambar
+// kembang api yang bisa bergerak"). Animasi canvas ringan: roket naik
+// lalu meledak jadi percikan warna-warni yang jatuh perlahan, berulang.
+// Partikel dibatasi supaya HP tetap ringan; animasi jeda saat tab tidak
+// terlihat / banner keluar layar; prefers-reduced-motion hanya bintang
+// diam. Canvas pointer-events:none (style.css) jadi klik/scroll aman.
+// Mencabut tema: hapus blok ini + banner/canvas/kelas ny2027 di
+// warga.html + blok "Tahun Baru 2027" di style.css.
+function initNyFireworks() {
+  var canvas = document.getElementById('nyFireworks');
+  if (!canvas || !canvas.getContext) return;
+  var ctx = canvas.getContext('2d');
+  var COLORS = ['#ffd75e', '#f5c542', '#7dd3fc', '#f9a8d4', '#c4b5fd', '#86efac', '#ffffff'];
+  var MAX_PARTICLES = 220;
+  var W = 0, H = 0, stars = [], rockets = [], particles = [];
+  var rafId = null, lastLaunch = 0, nextLaunchIn = 250, lastFrame = 0;
+  var bannerVisible = true;
+  var motionQuery = window.matchMedia
+    ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
+  function makeStars() {
+    stars = [];
+    var n = Math.max(24, Math.min(70, Math.round(W / 7)));
+    for (var i = 0; i < n; i++) {
+      stars.push({
+        x: Math.random() * W, y: Math.random() * H,
+        r: Math.random() * 1.3 + 0.4, a: Math.random() * 0.55 + 0.3
+      });
+    }
+  }
+  function drawStars() {
+    ctx.save();
+    for (var i = 0; i < stars.length; i++) {
+      ctx.globalAlpha = stars[i].a;
+      ctx.fillStyle = '#fde68a';
+      ctx.beginPath();
+      ctx.arc(stars[i].x, stars[i].y, stars[i].r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  // Keadaan diam untuk prefers-reduced-motion: bintang + dua ledakan
+  // beku, digambar sekali tanpa animasi.
+  function drawStill() {
+    ctx.clearRect(0, 0, W, H);
+    drawStars();
+    [[0.24, 0.34, '#ffd75e'], [0.76, 0.26, '#f9a8d4']].forEach(function (b) {
+      var cx = W * b[0], cy = H * b[1];
+      ctx.save();
+      ctx.strokeStyle = b[2]; ctx.globalAlpha = 0.85; ctx.lineWidth = 1.6;
+      for (var i = 0; i < 18; i++) {
+        var ang = (i / 18) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(ang) * 7, cy + Math.sin(ang) * 7);
+        ctx.lineTo(cx + Math.cos(ang) * 24, cy + Math.sin(ang) * 24);
+        ctx.stroke();
+      }
+      ctx.restore();
+    });
+  }
+  function resize() {
+    var rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = rect.width; H = rect.height;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    makeStars();
+    if (reducedMotion()) drawStill();
+  }
+  function reducedMotion() { return !!(motionQuery && motionQuery.matches); }
+  function launch(now) {
+    if (rockets.length >= 3) return;
+    rockets.push({
+      x: W * (0.12 + Math.random() * 0.76),
+      y: H + 4,
+      vy: -(H * 0.011 + Math.random() * H * 0.004),
+      targetY: H * (0.16 + Math.random() * 0.3),
+      color: COLORS[Math.floor(Math.random() * COLORS.length)]
+    });
+    lastLaunch = now;
+    nextLaunchIn = 650 + Math.random() * 550;
+  }
+  function explode(r) {
+    var count = 42 + Math.floor(Math.random() * 22);
+    for (var i = 0; i < count && particles.length < MAX_PARTICLES; i++) {
+      var ang = Math.random() * Math.PI * 2;
+      var speed = 0.5 + Math.random() * 2.1;
+      particles.push({
+        x: r.x, y: r.y,
+        vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed - 0.35,
+        life: 1, decay: 0.008 + Math.random() * 0.01,
+        r: Math.random() * 1.7 + 0.9,
+        color: Math.random() < 0.75 ? r.color
+          : COLORS[Math.floor(Math.random() * COLORS.length)]
+      });
+    }
+  }
+  function frame(now) {
+    rafId = null;
+    if (document.hidden || !bannerVisible || reducedMotion()) return;
+    var dt = lastFrame ? Math.min((now - lastFrame) / 16.7, 3) : 1;
+    lastFrame = now;
+    if (!rockets.length || now - lastLaunch >= nextLaunchIn) launch(now);
+    ctx.clearRect(0, 0, W, H);
+    drawStars();
+    rockets = rockets.filter(function (r) {
+      r.y += r.vy * dt;
+      ctx.save();
+      ctx.globalAlpha = 0.95; ctx.fillStyle = r.color;
+      ctx.beginPath(); ctx.arc(r.x, r.y, 2, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 0.4;
+      ctx.beginPath(); ctx.arc(r.x, r.y + 7, 1.4, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      if (r.y <= r.targetY) { explode(r); return false; }
+      return true;
+    });
+    particles = particles.filter(function (p) {
+      p.vy += 0.035 * dt;           // gravitasi: percikan jatuh perlahan
+      p.vx *= 0.985; p.vy *= 0.99;  // hambatan udara
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.life -= p.decay * dt;
+      if (p.life <= 0) return false;
+      ctx.save();
+      ctx.globalAlpha = Math.max(p.life, 0);
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      return true;
+    });
+    rafId = requestAnimationFrame(frame);
+  }
+  function start() {
+    if (rafId != null || document.hidden || !bannerVisible) return;
+    if (reducedMotion()) { drawStill(); return; }
+    lastFrame = 0;
+    rafId = requestAnimationFrame(frame);
+  }
+  function stop() {
+    if (rafId != null) cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+  resize();
+  window.addEventListener('resize', resize);
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) stop(); else start();
+  });
+  if (window.IntersectionObserver) {
+    new IntersectionObserver(function (entries) {
+      bannerVisible = entries[0].isIntersecting;
+      if (bannerVisible) start(); else stop();
+    }).observe(canvas);
+  }
+  if (motionQuery && motionQuery.addEventListener) {
+    motionQuery.addEventListener('change', function () {
+      stop();
+      if (reducedMotion()) drawStill(); else start();
+    });
+  }
+  start();
+}
+
 // ---------- Start ----------
 // FITUR: Live update tanpa refresh — polling global tiap 10 detik.
 document.addEventListener('DOMContentLoaded', render);
 render();
+initNyFireworks(); // Tahun Baru 2027: kembang api bergerak di banner warga
 startLivePoll();

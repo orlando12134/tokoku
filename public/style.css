@@ -363,3 +363,58 @@ small, .muted { color: var(--muted); }
 .restock-quick { flex: none; min-width: 44px; padding-left: 6px; padding-right: 6px; }
 .restock-save { padding: 14px 16px; font-size: 16px; margin-bottom: 12px; }
 .shopping-list-text { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.55; white-space: pre; }
+
+/* ===== Tahun Baru 2027 — tema musiman "Malam Kembang Api" (warga saja) =====
+   Pilihan Andrik 2026-12-31. Semua aturan terlingkup body.ny2027 yang
+   hanya ada di warga.html, jadi Admin/Kasir tidak berubah. Mencabut tema
+   sesudah musimnya: hapus kelas ny2027 + banner/canvas di warga.html,
+   blok ini, dan blok "Tahun Baru 2027" di warga.js. */
+body.ny2027 .ny-banner {
+  position: relative; overflow: hidden;
+  background: linear-gradient(180deg, #0b1026 0%, #1e3a8a 58%, #7c3aed 130%);
+  padding: 14px 14px 12px;
+}
+body.ny2027 .ny-fireworks {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; /* animasi tidak menghalangi klik/scroll */
+}
+body.ny2027 .ny-banner-inner { position: relative; z-index: 1; }
+body.ny2027 .ny-banner .logo {
+  width: 84px; margin-bottom: 4px;
+  border: 2px solid #f5c542; background: #fff;
+}
+body.ny2027 .ny-title {
+  margin: 2px 0 0; font-size: 21px; font-weight: 800; color: #fff;
+  line-height: 1.2; text-shadow: 0 1px 8px rgba(0,0,0,.45);
+}
+body.ny2027 .ny-title span { color: #ffd75e; letter-spacing: 1px; }
+body.ny2027 .ny-subtitle {
+  margin: 3px 0 0; font-size: 13px; font-weight: 600; color: #dbeafe;
+  text-shadow: 0 1px 6px rgba(0,0,0,.45);
+}
+body.ny2027 .ny-banner .header-tagline { font-size: 15px; margin: 7px 0 0; }
+body.ny2027 .ny-banner .store-status { margin-top: 4px; color: #bfdbfe; }
+body.ny2027 .ny-banner .store-status.closed { color: #fecaca; }
+/* Aksen biru tua desain 2: tombol, chip aktif, harga, nav aktif. */
+body.ny2027 .btn { background: #1e3a8a; }
+body.ny2027 .btn:hover { background: #172e6e; }
+body.ny2027 .btn-secondary { background: #e5e7eb; }
+body.ny2027 .btn-secondary:hover { background: #d1d5db; }
+body.ny2027 .btn-danger { background: var(--red); }
+body.ny2027 .btn-danger:hover { background: #991b1b; }
+body.ny2027 .qty-row .btn, body.ny2027 .detail-qty-row .btn { background: #1e3a8a; }
+body.ny2027 .qty-row .btn:hover, body.ny2027 .detail-qty-row .btn:hover { background: #172e6e; }
+body.ny2027 .qty-row .btn:disabled, body.ny2027 .detail-qty-row .btn:disabled {
+  background: #e5e7eb; color: #6b7280;
+}
+body.ny2027 .cat-chip { color: #1e3a8a; }
+body.ny2027 .cat-chip.active { background: #1e3a8a; border-color: #1e3a8a; color: #fff; }
+body.ny2027 .product-price, body.ny2027 .product-detail-price { color: #1e3a8a; }
+body.ny2027 .bottom-nav button.active { color: #1e3a8a; }
+body.ny2027 .cart-bar { background: #172e6e; }
+body.ny2027 .cart-bar .btn { background: #fff; color: #1e3a8a; }
+body.ny2027 .linklike { color: #1e3a8a; }
+body.ny2027 .switch input:checked + .slider { background: #1e3a8a; }
+body.ny2027 .modal-overlay.modal-confirm { background: rgba(30,58,138,.28); }
+body.ny2027 .modal-overlay.modal-confirm .modal { border-top-color: #1e3a8a; }
+body.ny2027 .bubble.mine { background: #dbeafe; border-color: #93c5fd; }
