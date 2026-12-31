@@ -1704,6 +1704,15 @@ function fmtProfit(n) {
   n = Number(n) || 0;
   return n < 0 ? '-' + fmtRp(-n) : fmtRp(n);
 }
+// FITUR: Keuntungan per bulan 2026-12-31 — nama bulan kalender dari
+// kunci 'YYYY-MM' kiriman server (mis. '2026-12' -> 'Desember 2026').
+function fmtMonthLong(monthKey) {
+  var months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  var parts = String(monthKey || '').split('-');
+  if (parts.length !== 2) return String(monthKey || '');
+  return (months[Number(parts[1]) - 1] || parts[1]) + ' ' + parts[0];
+}
 function fmtDateShort(dateStr) {
   var months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
   var parts = String(dateStr || '').split('-');
@@ -1730,6 +1739,45 @@ function profitHtml() {
       '<td class="kanan">' + fmtRp(agg.omzet || 0) + '</td>' +
       '<td class="kanan"><b>' + fmtProfit(agg.profit || 0) + '</b></td></tr>';
   }
+  // FITUR: Keuntungan per bulan 2026-12-31 — kartu total bulan kalender
+  // berjalan di paling atas (itu yang dicari Andrik), lalu daftar ringkas
+  // 6 bulan terakhir. Baris tanpa harga modal tetap dilaporkan sebagai
+  // belum terhitung, sama seperti kartu per hari.
+  var monthly = d.monthly || [];
+  var curMonth = monthly.length ? monthly[monthly.length - 1] : null;
+  if (curMonth) {
+    html += '<div class="card"><h2>Keuntungan bulan ini</h2>' +
+      '<p class="muted" style="margin:2px 0">' + esc(fmtMonthLong(curMonth.month)) + '</p>' +
+      '<div style="font-size:26px;font-weight:800;color:var(--green-dark)">' +
+      fmtProfit((curMonth.total || {}).profit || 0) + '</div>' +
+      '<table class="tbl"><thead><tr><th>Sumber</th><th class="kanan">Omzet</th><th class="kanan">Keuntungan</th></tr></thead><tbody>' +
+      aggRow('Kasir', curMonth.kasir || {}) +
+      aggRow('Pesanan online', curMonth.online || {}) +
+      aggRow('Total', curMonth.total || {}, true) +
+      '</tbody></table>' +
+      '<p class="muted">Total satu bulan kalender. Ongkir pesanan online tidak dihitung. Penjualan/pesanan yang dibatalkan tidak dihitung.</p>';
+    if (curMonth.total && curMonth.total.unknownLines > 0) {
+      html += '<div class="warn-box">Ada ' + curMonth.total.unknownLines + ' baris penjualan senilai ' +
+        fmtRp(curMonth.total.unknownOmzet) + ' bulan ini yang keuntungannya <b>belum terhitung</b> karena harga modalnya belum diisi: ' +
+        (curMonth.unknownItems || []).map(function (u) { return esc(u.name) + ' × ' + u.qty; }).join(', ') +
+        '. Isi harga modalnya di menu Barang.</div>';
+    }
+    html += '</div>';
+
+    html += '<div class="card"><h2>Keuntungan per bulan</h2>' +
+      '<table class="tbl"><thead><tr><th>Bulan</th><th class="kanan">Kasir</th><th class="kanan">Online</th><th class="kanan">Total</th></tr></thead><tbody>' +
+      monthly.slice().reverse().map(function (e) {
+        var isCur = e.month === curMonth.month;
+        return '<tr' + (isCur ? ' class="tbl-selected"' : '') + '>' +
+          '<td>' + esc(fmtMonthLong(e.month)) + (isCur ? ' (bulan ini)' : '') +
+          ((e.total && e.total.unknownLines) ? ' <span class="muted" title="Ada baris belum terhitung">*</span>' : '') + '</td>' +
+          '<td class="kanan">' + fmtProfit((e.kasir || {}).profit || 0) + '</td>' +
+          '<td class="kanan">' + fmtProfit((e.online || {}).profit || 0) + '</td>' +
+          '<td class="kanan"><b>' + fmtProfit((e.total || {}).profit || 0) + '</b></td></tr>';
+      }).join('') + '</tbody></table>' +
+      '<p class="muted">6 bulan terakhir. Tanda * = ada baris yang keuntungannya belum terhitung (harga modal kosong).</p></div>';
+  }
+
   html += '<div class="card"><h2>Keuntungan per hari</h2>' +
     '<label>Tanggal</label><input type="date" value="' + esc(profitDate) + '" onchange="profitDateChange(this)">' +
     '<table class="tbl"><thead><tr><th>Sumber</th><th class="kanan">Omzet</th><th class="kanan">Keuntungan</th></tr></thead><tbody>' +
