@@ -750,7 +750,7 @@ function renderCartView(view) {
   view.innerHTML = '<div class="card"><h1>Keranjang</h1><div id="cartItems"></div></div>' +
     '<div class="card"><h2>Pengiriman</h2>' +
     '<label><input type="radio" name="method" value="antar" checked style="width:auto"> Diantar ke rumah</label>' +
-    '<label><input type="radio" name="method" value="ambil" style="width:auto"> Ambil di toko (gratis)</label>' +
+    '<label><input type="radio" name="method" value="ambil" style="width:auto"> Ambil di toko (gratis ongkir)</label>' +
     '<label>Jam antar / ambil (wajib pilih)</label><select id="slotSel">' + SLOTS.map(function (s) { return '<option>' + s + '</option>'; }).join('') + '</select>' +
     '<label>Catatan untuk toko</label><input id="orderNote" placeholder="cth. Tolong di taruh di kranjang paket">' +
     '<h2>Pembayaran</h2>' +
