@@ -1774,6 +1774,8 @@ function kasirRefresh() {
   // diperbarui tanpa pindah tab (tambah dari grid/scan, ubah qty).
   var b = $('kasirCartBadge');
   if (b) { var n = kasirCartCount(); b.textContent = n; b.hidden = !n; }
+  // Daftar di layar scan ikut segar bila jumlah diubah dari sana.
+  if (typeof updateScanPanel === 'function') updateScanPanel();
 }
 function kasirSearchInput(el) {
   kasirSearch = el.value;
@@ -1800,12 +1802,20 @@ function kasirScan() {
     title: 'Scan barang',
     hint: 'Arahkan kamera ke barcode kemasan. Barang yang terbaca langsung masuk keranjang.',
     continuous: true,
+    // FITUR: Daftar scan langsung 2026-12-31 — isi keranjang tampil di
+    // bawah kamera dan segar tiap scan; Selesai menutup kamera lalu
+    // membuka tab Keranjang, Tutup kembali ke tab Barang.
+    panelHtml: kasirScanPanelHtml,
+    onDone: function () { kasirSetSubTab('keranjang'); },
     onCode: function (code) {
       var p = products.find(function (x) { return x.barcode && String(x.barcode) === code; });
       if (!p) return 'Barcode tidak dikenal: ' + code;
       if (!kasirAdd(p.id)) return 'Stok "' + p.name + '" habis/tidak cukup, tidak ditambah.';
       toast(p.name + ' masuk keranjang (' + (kasirCart[p.id] || 0) + ').');
-      return p.name + ' masuk keranjang (' + (kasirCart[p.id] || 0) + '). Scan barang berikutnya atau tekan Tutup.';
+      return {
+        message: p.name + ' masuk keranjang (' + (kasirCart[p.id] || 0) + '). Scan barang berikutnya atau tekan Selesai.',
+        lastId: p.id
+      };
     }
   });
 }

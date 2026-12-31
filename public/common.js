@@ -534,14 +534,137 @@ function effPrice(p, payment) { // FITUR: harga spesial bila bayar pakai saldo
 // mematikannya; polling Admin juga melewati siklusnya selama overlay
 // terbuka (lihat pollLive di admin.js). Halaman warga tidak memakai
 // helper ini, perilakunya tidak berubah.
-// openBarcodeScanner({ title, hint, continuous, onCode }):
+// openBarcodeScanner({ title, hint, continuous, onCode, panelHtml, onDone }):
 // - continuous=true (kasir): kamera tetap terbuka untuk barang
 //   berikutnya; onCode(code) mengembalikan teks status yang ditampilkan
-//   di overlay; barcode sama dalam jeda ~1,2 detik diabaikan
+//   di overlay, atau { message, lastId } bila panel daftar ikut
+//   diperbarui; barcode sama dalam jeda ~1,2 detik diabaikan
 //   (anti-dobel selagi kemasan masih di depan kamera).
 // - continuous=false (form barang): overlay ditutup lalu onCode(code)
 //   dipanggil sekali.
-var scanState = null; // { stream, timer, busy, lastCode, lastAt, opts }
+// - panelHtml(lastId) (kasir, 2026-12-31): HTML daftar di bawah kamera
+//   yang diperbarui langsung tiap scan berhasil; onDone dipanggil
+//   tombol "Selesai" sesudah kamera ditutup (membuka tab Keranjang).
+var scanState = null; // { stream, timer, busy, lastCode, lastAt, lastId, opts }
+// FITUR: Daftar scan langsung 2026-12-31 — panel isi SELURUH keranjang
+// kasir di layar scan (bukan hanya sesi scan ini) supaya total yang
+// terlihat sama dengan total di tab Keranjang/checkout, termasuk barang
+// yang ditambah manual sebelum scan. Barang terakhir di-scan paling
+// atas + tersorot; scan barang sama menaikkan jumlah baris yang sama.
+// Harga satuan mengikuti cara bayar aktif lewat kasirCartLines()
+// (harga spesial saldo hanya bila memang berlaku, sama seperti
+// keranjang). Fungsi kasirCartLines/kasirCart/kasirSetQty didefinisikan
+// admin.js + kasir.js; halaman warga tidak membuka panel ini.
+function kasirScanPanelHtml(lastId) {
+  if (typeof kasirCartLines !== 'function') return '';
+  var lines = kasirCartLines().slice();
+  lines.sort(function (a, b) {
+    var al = String(a.product.id) === String(lastId) ? 0 : 1;
+    var bl = String(b.product.id) === String(lastId) ? 0 : 1;
+    return al - bl;
+  });
+  var pcs = lines.reduce(function (s, ln) { return s + ln.qty; }, 0);
+  var total = lines.reduce(function (s, ln) { return s + ln.subtotal; }, 0);
+  var html = '<div class="scan-panel-head"><b>Keranjang</b>' +
+    '<span>' + pcs + ' pcs</span></div>';
+  if (!lines.length) {
+    html += '<p class="scan-panel-empty">Belum ada barang. Barang yang di-scan langsung tampil di sini.</p>';
+  } else {
+    html += '<div class="scan-list">' + lines.map(function (ln) {
+      var last = String(ln.product.id) === String(lastId);
+      return '<div class="scan-line' + (last ? ' scan-line-last' : '') + '">' +
+        '<div class="scan-line-info"><b>' + esc(ln.product.name) + '</b>' +
+        '<span>' + fmtRp(ln.unit) + ' × ' + ln.qty + ' = ' + fmtRp(ln.subtotal) + '</span></div>' +
+        '<div class="scan-qty">' +
+        '<button type="button" aria-label="Kurangi ' + esc(ln.product.name) + '" onclick="kasirScanQty(' + ln.product.id + ',-1)">−</button>' +
+        '<b>' + ln.qty + '</b>' +
+        '<button type="button" aria-label="Tambah ' + esc(ln.product.name) + '" onclick="kasirScanQty(' + ln.product.id + ',1)">+</button>' +
+        '</div></div>';
+    }).join('') + '</div>';
+  }
+  html += '<div class="scan-panel-total"><span>Total ' + pcs + ' pcs</span><b>' + fmtRp(total) + '</b></div>';
+  return html;
+}
+function updateScanPanel(lastId) {
+  if (!scanState || !scanState.opts.panelHtml) return;
+  if (lastId != null) scanState.lastId = lastId;
+  var panel = $('scanPanel');
+  if (panel) panel.innerHTML = scanState.opts.panelHtml(scanState.lastId);
+}
+// Tombol −/+ di daftar scan: ubah keranjang tanpa menutup kamera.
+// Aturan stok tetap kasirSetQty (menolak di atas stok + toast).
+function kasirScanQty(id, delta) {
+  if (typeof kasirSetQty !== 'function' || typeof kasirCart === 'undefined') return;
+  kasirSetQty(id, (kasirCart[id] || 0) + delta);
+  updateScanPanel(id);
+}
+function finishBarcodeScanner() {
+  var done = scanState && scanState.opts.onDone;
+  closeBarcodeScanner();
+  if (done) done();
+}
+// FITUR: Cari manual di layar scan 2026-12-31 — barang tanpa barcode
+// dicari (nama/kategori, termasuk tersembunyi seperti grid kasir) dan
+// diketuk untuk +1 ke keranjang tanpa menutup kamera; langsung muncul/
+// naik jumlahnya di daftar scan. Detektor tidak dimatikan selama
+// mengetik, jadi sesudah menambah barang scan lanjut begitu saja.
+// Saat kotak cari fokus, area kamera mengecil (kelas scan-searching)
+// supaya keyboard HP tidak menutupi hasil + tombol Selesai.
+function kasirScanSearchHtml(q) {
+  q = String(q || '').trim().toLowerCase();
+  if (!q || typeof products === 'undefined') return '';
+  var list = products.filter(function (p) {
+    return (p.name || '').toLowerCase().indexOf(q) >= 0 ||
+      (p.category || '').toLowerCase().indexOf(q) >= 0;
+  }).slice(0, 30);
+  if (!list.length) return '<p class="scan-search-empty">Tidak ada barang yang cocok.</p>';
+  return list.map(function (p) {
+    var stock = Number(p.stock) || 0;
+    var inCart = (typeof kasirCart !== 'undefined' && kasirCart[p.id]) || 0;
+    var hidden = (p.visible === 0 || p.visible === false);
+    var unit = (typeof kasirUnitPrice === 'function') ? kasirUnitPrice(p) : (Number(p.price) || 0);
+    return '<button type="button" class="scan-search-item"' +
+      (stock <= 0 || inCart >= stock ? ' disabled' : '') +
+      ' onclick="kasirScanPick(' + p.id + ')">' +
+      '<span class="scan-line-info"><b>' + esc(p.name) + '</b>' +
+      '<span>' + fmtRp(unit) + (p.category ? ' · ' + esc(p.category) : '') +
+      ' · Stok: ' + stock + (inCart ? ' · di keranjang: ' + inCart : '') + '</span></span>' +
+      (stock <= 0 ? '<span class="stock-empty-badge">Stok habis</span>'
+        : (hidden ? '<span class="status-pill">Disembunyikan</span>' : '<b class="scan-search-add">+ Tambah</b>')) +
+      '</button>';
+  }).join('');
+}
+function kasirScanSearchInput(el) {
+  var ov = $('scanOverlay');
+  if (ov && String(el.value || '').trim()) ov.classList.add('scan-searching');
+  var box = $('scanSearchResults');
+  if (!box) return;
+  box.innerHTML = kasirScanSearchHtml(el.value);
+  box.hidden = !String(el.value || '').trim();
+}
+function kasirScanSearchFocus(el, focused) {
+  var ov = $('scanOverlay');
+  if (ov) ov.classList.toggle('scan-searching', !!focused);
+  if (focused) kasirScanSearchInput(el);
+}
+function kasirScanPick(id) {
+  if (typeof kasirAdd !== 'function') return;
+  var p = (typeof findProduct === 'function') ? findProduct(id) : null;
+  var statusEl = $('scanStatus');
+  if (!kasirAdd(id)) {
+    if (statusEl && p) statusEl.textContent = 'Stok "' + p.name + '" habis/tidak cukup, tidak ditambah.';
+    return;
+  }
+  var input = $('scanSearchInput');
+  if (input) { input.value = ''; kasirScanSearchInput(input); input.blur(); }
+  var ov = $('scanOverlay');
+  if (ov) ov.classList.remove('scan-searching');
+  updateScanPanel(id);
+  if (statusEl && p) {
+    statusEl.textContent = p.name + ' masuk keranjang (' + (kasirCart[id] || 0) + '). Scan barang berikutnya atau tekan Selesai.';
+  }
+  if (p) toast(p.name + ' masuk keranjang (' + (kasirCart[id] || 0) + ').');
+}
 function scanOverlayOpen() { return !!scanState; }
 function scanSupported() {
   return (typeof window.BarcodeDetector === 'function') &&
@@ -603,19 +726,32 @@ async function openBarcodeScanner(opts) {
   }
   var ov = document.createElement('div');
   ov.id = 'scanOverlay';
-  ov.className = 'scan-overlay';
+  ov.className = 'scan-overlay' + (opts.panelHtml ? ' scan-overlay-panel' : '');
   ov.innerHTML =
     '<div class="scan-head"><b>' + esc(opts.title || 'Scan barcode') + '</b>' +
     '<button type="button" class="btn btn-secondary btn-small" onclick="closeBarcodeScanner()">Tutup</button></div>' +
     '<div class="scan-stage"><video id="scanVideo" autoplay muted playsinline></video>' +
     '<div class="scan-frame" aria-hidden="true"></div></div>' +
     '<p id="scanStatus" class="scan-status">' +
-    esc(opts.hint || 'Arahkan kamera ke barcode kemasan barang.') + '</p>';
+    esc(opts.hint || 'Arahkan kamera ke barcode kemasan barang.') + '</p>' +
+    (opts.panelHtml
+      ? '<div class="scan-search"><input id="scanSearchInput" type="search" ' +
+        'placeholder="Cari barang tanpa barcode…" autocomplete="off" ' +
+        'oninput="kasirScanSearchInput(this)" onfocus="kasirScanSearchFocus(this,true)" ' +
+        'onblur="kasirScanSearchFocus(this,false)">' +
+        '<div id="scanSearchResults" class="scan-search-results" hidden></div></div>' +
+        '<section id="scanPanel" class="scan-panel" aria-live="polite"></section>' +
+        '<div class="scan-actions"><button type="button" class="btn scan-done" onclick="finishBarcodeScanner()">Selesai</button></div>'
+      : '');
   document.body.appendChild(ov);
   var video = ov.querySelector('video');
   video.srcObject = stream;
+  // State + panel dipasang sebelum video.play() supaya tombol Tutup/
+  // Selesai dan daftar keranjang langsung bekerja selagi kamera membuka.
+  scanState = { stream: stream, timer: null, busy: false, lastCode: null, lastAt: 0, lastId: null, opts: opts };
+  updateScanPanel();
   try { await video.play(); } catch (e) {}
-  scanState = { stream: stream, timer: null, busy: false, lastCode: null, lastAt: 0, opts: opts };
+  if (!scanState) return false; // ditutup selagi kamera membuka
   scanState.timer = setInterval(function () { scanDetectTick(detector, video); }, 250);
   return true;
 }
@@ -636,11 +772,17 @@ async function scanDetectTick(detector, video) {
         st.lastAt = now;
         try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
         if (st.opts.continuous) {
-          var msg = null;
-          try { msg = st.opts.onCode ? st.opts.onCode(code) : null; } catch (e) { msg = null; }
+          var result = null;
+          try { result = st.opts.onCode ? st.opts.onCode(code) : null; } catch (e) { result = null; }
+          var msg = (result && typeof result === 'object') ? result.message : result;
           var statusEl = $('scanStatus');
           if (statusEl && scanState === st) {
             statusEl.textContent = msg || ('Barcode terbaca: ' + code);
+          }
+          // Daftar scan segar hanya bila scan menambah keranjang
+          // (lastId terisi); tidak dikenal/stok habis tidak mengubahnya.
+          if (result && typeof result === 'object' && result.lastId != null && scanState === st) {
+            updateScanPanel(result.lastId);
           }
         } else {
           var cb = st.opts.onCode;
