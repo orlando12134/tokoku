@@ -155,7 +155,10 @@ small, .muted { color: var(--muted); }
 }
 .cart-bar .btn { background: #fff; color: var(--green-dark); }
 
-/* Navigasi bawah */
+/* Navigasi bawah — FITUR: Menu Restok 2026-12-31: Admin kini 9 tab,
+   jadi nav bisa digeser horizontal; tiap tombol minimal 64px supaya
+   label + badge tetap terbaca dan tertekan di HP 390px (warga 6 tab
+   tetap muat tanpa geser). Tab aktif digeser terlihat oleh renderNav. */
 .bottom-nav {
   position: fixed; left: 50%; transform: translateX(-50%);
   bottom: 0; width: min(520px, 100%);
@@ -163,10 +166,13 @@ small, .muted { color: var(--muted); }
   padding-bottom: env(safe-area-inset-bottom, 0px);
   background: #fff; border-top: 1px solid var(--line);
   display: flex; z-index: 50;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
+.bottom-nav::-webkit-scrollbar { display: none; }
 .bottom-nav button {
-  flex: 1; border: 0; background: none; font-size: 11px; font-weight: 700;
-  color: var(--muted); padding: 8px 2px; position: relative;
+  flex: 1 0 64px; min-width: 64px; border: 0; background: none; font-size: 11px; font-weight: 700;
+  color: var(--muted); padding: 8px 2px; position: relative; white-space: nowrap;
 }
 .bottom-nav button.active { color: var(--green-dark); }
 .badge {
@@ -308,3 +314,16 @@ small, .muted { color: var(--muted); }
 .low-stock-info { flex: 1; min-width: 0; overflow-wrap: break-word; }
 .low-stock-stock { color: var(--red); font-weight: 800; }
 .low-stock-chevron { flex: none; font-size: 24px; line-height: 1; color: var(--muted); }
+
+/* FITUR: Menu Restok 2026-12-31 — baris barang perlu restok: foto
+   kecil + nama/sisa/harga/kategori + kotak "tambah berapa" dan tombol
+   cepat +5/+10/+20 dalam satu baris kontrol yang rapi di HP 390px.
+   Tombol simpan besar di bawah daftar; teks daftar belanja monospace
+   supaya rapi disalin/dicetak. */
+.restock-item { display: flex; align-items: flex-start; gap: 12px; }
+.restock-info { flex: 1; min-width: 0; overflow-wrap: break-word; }
+.restock-controls { display: flex; gap: 6px; align-items: stretch; margin-top: 8px; }
+.restock-qty { flex: 1; min-width: 0; padding: 8px; }
+.restock-quick { flex: none; min-width: 44px; padding-left: 6px; padding-right: 6px; }
+.restock-save { padding: 14px 16px; font-size: 16px; margin-bottom: 12px; }
+.shopping-list-text { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.55; white-space: pre; }

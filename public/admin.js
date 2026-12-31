@@ -8,9 +8,12 @@
 'use strict';
 
 // FITUR: Kasir + Keuntungan 2026-12-20 — tab Kasir + Keuntungan. Label nav
-// "Untung" (judul halamannya "Keuntungan") supaya 8 tab tetap muat di
+// "Untung" (judul halamannya "Keuntungan") supaya tab tetap muat di
 // navigasi bawah HP ~390px tanpa terpotong.
-var ADMIN_TABS = [['beranda', 'Beranda'], ['kasir', 'Kasir'], ['barang', 'Barang'], ['pesanan', 'Pesanan'], ['warga', 'Warga'], ['topup', 'Top-up'], ['keuntungan', 'Untung'], ['chat', 'Chat']];
+// FITUR: Menu Restok 2026-12-31 — tab Restok sesudah Barang (9 tab);
+// nav bawah kini bisa digeser horizontal (lihat .bottom-nav di
+// style.css) supaya semua tab tetap tertekan di 390px.
+var ADMIN_TABS = [['beranda', 'Beranda'], ['kasir', 'Kasir'], ['barang', 'Barang'], ['restok', 'Restok'], ['pesanan', 'Pesanan'], ['warga', 'Warga'], ['topup', 'Top-up'], ['keuntungan', 'Untung'], ['chat', 'Chat']];
 
 // FITUR: Kasir + Keuntungan — Admin memuat produk dari endpoint Admin
 // (menyertakan harga modal); katalog warga tetap tanpa harga modal.
@@ -42,12 +45,13 @@ var productEditId = null;
 // bukan seluruh tab, sehingga fokus dan posisi kursor tetap di kotak cari.
 var adminProductSearch = '';
 
-// FITUR: Stok menipis bisa diklik 2026-12-21 — kartu "Stok menipis"
-// di Beranda Admin membuka daftar barangnya (sub-tampilan Beranda,
-// bukan tab baru). State ini dipertahankan saat polling/render ulang
-// supaya daftar tidak tertutup sendiri; pindah tab lewat nav bawah
-// (setTab) mengembalikannya ke Beranda biasa.
-var adminShowLowStock = false;
+// FITUR: Menu Restok 2026-12-31 — kata pencarian + isian "tambah
+// berapa" per barang (kunci id barang) disimpan di state supaya
+// polling/render ulang tidak mengosongkannya. Isian dibersihkan hanya
+// setelah simpan berhasil (atau barangnya sudah tidak perlu restok).
+var restockSearch = '';
+var restockInputs = {};
+var restockSaving = false;
 
 // PERBAIKAN draft form barang (2026-12-20): isian +Barang/ubah barang dan
 // foto hasil downscale disimpan ke localStorage setiap berubah, sebelum
@@ -484,7 +488,6 @@ function setTab(t) {
   for (var i = 0; i < ADMIN_TABS.length; i++) if (ADMIN_TABS[i][0] === t) valid = true;
   if (!valid) return;
   adminTab = t;
-  adminShowLowStock = false; // FITUR: Stok menipis — nav bawah selalu ke tampilan utama tab
   try { sessionStorage.setItem(ADMIN_TAB_KEY, t); } catch (e) { /* abaikan */ }
   render();
 }
@@ -520,6 +523,7 @@ async function render() {
   if (adminTab === 'beranda') await renderAdminHome(view);
   else if (adminTab === 'kasir') await renderAdminKasir(view);
   else if (adminTab === 'barang') renderAdminProducts(view);
+  else if (adminTab === 'restok') renderAdminRestock(view);
   else if (adminTab === 'pesanan') await renderAdminOrders(view);
   else if (adminTab === 'warga') await renderAdminWarga(view);
   else if (adminTab === 'topup') await renderAdminTopup(view);
@@ -610,6 +614,19 @@ async function pollLive() {
         if (viewHasFormFocus()) return;
         await preserveScroll(function () { renderAdminProducts($('view')); });
       }
+    } else if (adminTab === 'restok') {
+      // FITUR: Menu Restok — daftar segar lewat polling, tetapi isian
+      // "tambah berapa" hidup di state (restockInputs) jadi tidak
+      // hilang; saat sedang mengetik di kotak isian/cari, render ulang
+      // dilewati siklus ini (kunci tidak diperbarui, dicoba lagi
+      // polling berikut) supaya fokus/kursor tidak terlempar.
+      await loadProducts();
+      if (productsKey() !== lastLive.products) {
+        if (viewHasFormFocus()) return;
+        lastLive.products = productsKey();
+        renderNav(); // badge Restok mengikuti jumlah terbaru
+        await preserveScroll(function () { renderAdminRestock($('view')); });
+      }
     } else if (adminTab === 'pesanan') {
       var q = '';
       if (adminOrderFilter.date) q += (q ? '&' : '?') + 'date=' + encodeURIComponent(adminOrderFilter.date);
@@ -665,8 +682,21 @@ function renderNav() {
     var badge = '';
     if (t[0] === 'chat' && unreadAdminTotal > 0) badge = '<span class="badge">' + unreadAdminTotal + '</span>';
     if (t[0] === 'warga' && adminDeleteRequestCount > 0) badge = '<span class="badge">' + adminDeleteRequestCount + '</span>';
+    // FITUR: Menu Restok — badge angka = jumlah barang perlu restok
+    // (stok 0-1) dari data produk yang sudah dimuat.
+    if (t[0] === 'restok') {
+      var restockCount = lowStockProducts().length;
+      if (restockCount > 0) badge = '<span class="badge">' + restockCount + '</span>';
+    }
     return '<button type="button" class="' + (adminTab === t[0] ? 'active' : '') + '" onclick="setTab(\'' + t[0] + '\')">' + badge + esc(t[1]) + '</button>';
   }).join('');
+  // FITUR: Menu Restok — 9 tab membuat nav bisa digeser horizontal;
+  // pastikan tab aktif terlihat (geser nav-nya saja, bukan halaman).
+  var activeBtn = nav.querySelector('button.active');
+  if (activeBtn) {
+    var target = activeBtn.offsetLeft - (nav.clientWidth - activeBtn.offsetWidth) / 2;
+    nav.scrollLeft = Math.max(0, target);
+  }
 }
 
 // FITUR: Stok menipis bisa diklik 2026-12-21 — ambang menurut pemilik:
@@ -682,34 +712,221 @@ function lowStockProducts() {
       return String(a.name || '').localeCompare(String(b.name || ''));
     });
 }
-function openLowStock() { adminShowLowStock = true; render(); }
-function closeLowStock() { adminShowLowStock = false; render(); }
-// Klik barang di daftar stok menipis -> tab Barang dengan form ubah
-// barang itu terisi (mekanisme draft/ubah yang sudah ada lewat
-// editProduct), supaya stok langsung bisa ditambah lalu Simpan.
-function editLowStockProduct(id) {
-  adminShowLowStock = false;
-  adminTab = 'barang';
-  try { sessionStorage.setItem(ADMIN_TAB_KEY, 'barang'); } catch (e) { /* abaikan */ }
-  editProduct(id);
+// FITUR: Menu Restok 2026-12-31 — kartu stok menipis di Beranda kini
+// membuka menu Restok (jauh lebih cepat daripada edit satu-satu:
+// daftar stok 0-1, isi "tambah berapa" per barang, simpan semua
+// sekaligus, plus daftar belanja untuk dibawa ke grosir).
+function openLowStock() { setTab('restok'); }
+function filteredRestockProducts() {
+  var list = lowStockProducts();
+  var query = String(restockSearch || '').trim().toLowerCase();
+  if (!query) return list;
+  var terms = query.split(/\s+/);
+  return list.filter(function (p) {
+    var haystack = [p.name || '', p.category || '', p.barcode || ''].join(' ').toLowerCase();
+    return terms.every(function (term) { return haystack.indexOf(term) !== -1; });
+  });
 }
-function lowStockListHtml(list) {
+// Ringkasan isian yang valid (bilangan bulat positif) untuk label
+// tombol simpan; isian tidak valid dihitung terpisah supaya Admin
+// tahu ada yang harus dibetulkan sebelum simpan.
+function restockSummary() {
+  var items = 0, pcs = 0, invalid = 0;
+  Object.keys(restockInputs).forEach(function (id) {
+    var raw = String(restockInputs[id] == null ? '' : restockInputs[id]).trim();
+    if (!raw) return;
+    var n = Number(raw);
+    if (Number.isInteger(n) && n > 0) { items++; pcs += n; }
+    else invalid++;
+  });
+  return { items: items, pcs: pcs, invalid: invalid };
+}
+function restockSaveLabel() {
+  var s = restockSummary();
+  if (!s.items && !s.invalid) return 'Simpan semua restok';
+  return 'Simpan semua restok (' + s.items + ' barang · ' + s.pcs + ' pcs' +
+    (s.invalid ? ' · ' + s.invalid + ' isian tidak valid' : '') + ')';
+}
+function updateRestockSaveButton() {
+  var btn = $('restockSaveBtn');
+  if (btn) btn.textContent = restockSaving ? 'Menyimpan…' : restockSaveLabel();
+}
+function restockInputChanged(id, el) {
+  restockInputs[id] = el.value;
+  updateRestockSaveButton();
+}
+// Tombol cepat +5/+10/+20: menambah kotak isian barang itu.
+function restockQuickAdd(id, amount) {
+  var current = Number(String(restockInputs[id] == null ? '' : restockInputs[id]).trim());
+  if (!Number.isInteger(current) || current < 0) current = 0;
+  restockInputs[id] = String(current + amount);
+  var input = $('restockQty-' + id);
+  if (input) input.value = restockInputs[id];
+  updateRestockSaveButton();
+}
+function restockListHtml() {
+  var list = filteredRestockProducts();
   if (!list.length) {
-    return '<div class="card"><p>Tidak ada barang yang stoknya menipis.</p></div>';
+    return '<div class="card"><p>' + (String(restockSearch || '').trim()
+      ? 'Tidak ada barang perlu restok yang cocok.'
+      : 'Tidak ada barang yang perlu direstok. Stok semua barang di atas 1.') + '</p></div>';
   }
   return list.map(function (p) {
     var img = photoSrc(p.imageHash, p.image);
     var hidden = (p.visible === 0 || p.visible === false);
-    return '<button type="button" class="card low-stock-item" onclick="editLowStockProduct(' + p.id + ')">' +
+    var value = restockInputs[p.id] == null ? '' : restockInputs[p.id];
+    return '<div class="card restock-item">' +
       (img
         ? '<img class="low-stock-thumb" src="' + esc(img) + '" alt="" loading="lazy">'
         : '<span class="low-stock-thumb low-stock-thumb-empty">' + esc(String(p.name || '?').trim().charAt(0).toUpperCase() || '?') + '</span>') +
-      '<span class="low-stock-info"><b>' + esc(p.name) + '</b>' +
+      '<div class="restock-info"><b>' + esc(p.name) + '</b>' +
       (hidden ? ' <span class="status-pill">Disembunyikan</span>' : '') +
       '<br><span class="low-stock-stock">Sisa ' + esc(p.stock) + '</span>' +
-      (p.category ? ' <span class="muted">· ' + esc(p.category) + '</span>' : '') +
-      '</span><span class="low-stock-chevron" aria-hidden="true">›</span></button>';
+      ' <span class="muted">· ' + fmtRp(p.price) + (p.category ? ' · ' + esc(p.category) : '') + '</span>' +
+      '<div class="restock-controls">' +
+      '<input id="restockQty-' + p.id + '" class="restock-qty" type="number" inputmode="numeric" min="1" step="1" placeholder="Tambah" value="' + esc(value) + '" oninput="restockInputChanged(' + p.id + ', this)" aria-label="Tambah stok ' + esc(p.name) + '">' +
+      '<button type="button" class="btn btn-secondary btn-small restock-quick" onclick="restockQuickAdd(' + p.id + ',5)">+5</button>' +
+      '<button type="button" class="btn btn-secondary btn-small restock-quick" onclick="restockQuickAdd(' + p.id + ',10)">+10</button>' +
+      '<button type="button" class="btn btn-secondary btn-small restock-quick" onclick="restockQuickAdd(' + p.id + ',20)">+20</button>' +
+      '</div></div></div>';
   }).join('');
+}
+function updateRestockList() {
+  var list = $('restockList');
+  if (list) list.innerHTML = restockListHtml();
+  var count = $('restockSearchCount');
+  if (count) count.textContent = filteredRestockProducts().length + ' barang';
+  var clear = $('restockSearchClear');
+  if (clear) clear.hidden = !restockSearch;
+}
+function restockSearchInput(el) {
+  restockSearch = el.value;
+  updateRestockList();
+}
+function clearRestockSearch() {
+  restockSearch = '';
+  var input = $('restockSearch');
+  if (input) { input.value = ''; input.focus(); }
+  updateRestockList();
+}
+function renderAdminRestock(view) {
+  var all = lowStockProducts();
+  // Isian barang yang sudah tidak perlu restok (mis. baru direstok /
+  // stoknya naik) dibuang supaya tidak ikut tersimpan diam-diam;
+  // pencarian tidak membuang isian barang yang sedang tersaring.
+  var validIds = {};
+  all.forEach(function (p) { validIds[p.id] = true; });
+  Object.keys(restockInputs).forEach(function (id) {
+    if (!validIds[id]) delete restockInputs[id];
+  });
+  view.innerHTML = '<h1>Restok</h1>' +
+    '<p class="muted"><b>' + all.length + ' barang</b> perlu direstok (stok 0–1, yang kosong paling atas). Isi jumlah tambahan tiap barang, lalu simpan semua sekaligus.</p>' +
+    '<div class="product-search-row">' +
+    '<input id="restockSearch" type="search" placeholder="Cari barang…" value="' + esc(restockSearch) + '" oninput="restockSearchInput(this)" aria-label="Cari barang perlu restok">' +
+    '<button type="button" id="restockSearchClear" class="btn btn-secondary product-search-clear" onclick="clearRestockSearch()" aria-label="Hapus pencarian"' + (restockSearch ? '' : ' hidden') + '>×</button></div>' +
+    '<p id="restockSearchCount" class="muted product-search-count">' + filteredRestockProducts().length + ' barang</p>' +
+    '<button type="button" class="btn btn-secondary btn-block" onclick="openShoppingList()">Daftar belanja</button>' +
+    '<div id="restockList">' + restockListHtml() + '</div>' +
+    '<button type="button" id="restockSaveBtn" class="btn btn-block restock-save" onclick="saveRestock()">' + esc(restockSaveLabel()) + '</button>';
+}
+async function saveRestock() {
+  if (restockSaving) return;
+  var items = [];
+  var invalid = 0;
+  Object.keys(restockInputs).forEach(function (id) {
+    var raw = String(restockInputs[id] == null ? '' : restockInputs[id]).trim();
+    if (!raw) return;
+    var n = Number(raw);
+    if (Number.isInteger(n) && n > 0) items.push({ productId: Number(id), qty: n });
+    else invalid++;
+  });
+  if (invalid) { toast('Ada ' + invalid + ' isian jumlah yang tidak valid. Isi bilangan bulat positif, atau kosongkan.', false); return; }
+  if (!items.length) { toast('Isi dulu jumlah tambahan minimal satu barang.', false); return; }
+  restockSaving = true;
+  updateRestockSaveButton();
+  try {
+    var result = await api('/admin/restock', { method: 'POST', body: { items: items } });
+    restockInputs = {};
+    toast('Restok tersimpan: ' + result.totalItems + ' barang, total ' + result.totalQty + ' pcs.');
+    await loadProducts();
+    renderNav();
+    renderAdminRestock($('view'));
+  } catch (e) {
+    toast('Gagal menyimpan restok: ' + (e.message || e), false);
+  } finally {
+    restockSaving = false;
+    updateRestockSaveButton();
+  }
+}
+// Daftar belanja teks dari daftar perlu restok (semua, bukan hanya
+// hasil pencarian), dikelompokkan per kategori; jumlah beli mengikuti
+// isian kotak tambah stok bila sudah diisi valid.
+function shoppingListText() {
+  var list = lowStockProducts();
+  var groups = [];
+  var byCategory = {};
+  list.forEach(function (p) {
+    var cat = String(p.category || '').trim() || 'Lainnya';
+    if (!byCategory[cat]) { byCategory[cat] = []; groups.push(cat); }
+    byCategory[cat].push(p);
+  });
+  groups.sort(function (a, b) {
+    if (a === 'Lainnya') return 1;
+    if (b === 'Lainnya') return -1;
+    return a.localeCompare(b);
+  });
+  var lines = ['Daftar belanja tokoku', ''];
+  if (!list.length) lines.push('Tidak ada barang yang perlu direstok.');
+  groups.forEach(function (cat) {
+    lines.push(cat);
+    byCategory[cat].forEach(function (p) {
+      var raw = String(restockInputs[p.id] == null ? '' : restockInputs[p.id]).trim();
+      var n = Number(raw);
+      var buy = (raw && Number.isInteger(n) && n > 0) ? String(n) : '___';
+      lines.push('- ' + p.name + ' — sisa ' + p.stock + ' — beli: ' + buy);
+    });
+    lines.push('');
+  });
+  return lines.join('\n').replace(/\n+$/, '') + '\n';
+}
+function openShoppingList() {
+  openModal('<h2>Daftar belanja</h2>' +
+    '<p class="muted">Salin untuk dikirim/dibawa, atau cetak. Jumlah beli mengikuti isian tambah stok yang sudah diisi.</p>' +
+    '<textarea id="shoppingListText" class="shopping-list-text" rows="14" readonly>' + esc(shoppingListText()) + '</textarea>' +
+    '<button type="button" class="btn btn-block" onclick="copyShoppingList()">Salin daftar belanja</button>' +
+    '<button type="button" class="btn btn-secondary btn-block" onclick="printShoppingList()">Cetak daftar belanja</button>');
+}
+async function copyShoppingList() {
+  var el = $('shoppingListText');
+  var text = el ? el.value : shoppingListText();
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else if (el) {
+      el.focus(); el.select();
+      if (!document.execCommand('copy')) throw new Error('salin manual');
+    } else {
+      throw new Error('salin manual');
+    }
+    toast('Daftar belanja tersalin.');
+  } catch (e) {
+    // Fallback: teks tetap tampil terpilih supaya bisa disalin manual.
+    if (el) { el.focus(); el.select(); }
+    toast('Salin otomatis gagal — teks sudah dipilih, salin manual ya.', false);
+  }
+}
+function printShoppingList() {
+  var el = $('shoppingListText');
+  var text = el ? el.value : shoppingListText();
+  var html = '<!doctype html><html lang="id"><head><meta charset="utf-8">' +
+    '<title>Daftar belanja tokoku</title>' +
+    '<style>body{font-family:system-ui,Arial,sans-serif;margin:24px;color:#111}pre{font:inherit;white-space:pre-wrap;line-height:1.6}</style>' +
+    '</head><body><pre>' + esc(text) + '</pre>' +
+    '<script>window.onload=function(){window.print();};<\/script></body></html>';
+  var url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  var win = window.open(url, '_blank');
+  if (!win) toast('Jendela cetak diblokir browser. Izinkan pop-up, atau pakai tombol Salin.', false);
+  setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
 }
 
 // FITUR: Beranda admin — antrean, ongkir, gratis ongkir saldo, toko buka/tutup
@@ -735,28 +952,16 @@ async function renderAdminHome(view) {
   lastLive.home = JSON.stringify([ordersKey(orders), topupsKey(topups), wargaKey(wargaList), productsKey(), settings]);
   var newOrders = orders.filter(function (o) { return orderStatusRaw(o.status) === 'baru'; }).length;
   var pendingWarga = wargaList.filter(function (w) { return isPending(w); }).length;
-  var lowStockList = lowStockProducts();
-  var lowStock = lowStockList.length;
-  // FITUR: Stok menipis bisa diklik — sub-tampilan daftar barang stok
-  // menipis di Beranda; tombol kembali yang jelas di atas (dan bawah
-  // bila daftarnya panjang). Polling membangun ulang tampilan ini
-  // selama adminShowLowStock aktif, jadi isinya selalu terbaru.
-  if (adminShowLowStock) {
-    view.innerHTML = '<button type="button" class="btn btn-secondary btn-small" onclick="closeLowStock()">← Kembali ke Beranda</button>' +
-      '<h1>Stok Menipis</h1>' +
-      '<p class="muted">' + lowStock + ' barang dengan stok ≤ 1. Ketuk barang untuk mengubah stoknya.</p>' +
-      lowStockListHtml(lowStockList) +
-      (lowStockList.length > 6
-        ? '<button type="button" class="btn btn-secondary btn-block" onclick="closeLowStock()">← Kembali ke Beranda</button>'
-        : '');
-    return;
-  }
+  var lowStock = lowStockProducts().length;
+  // FITUR: Menu Restok 2026-12-31 — kartu stok menipis membuka menu
+  // Restok (daftar + tambah stok cepat + daftar belanja), menggantikan
+  // sub-tampilan daftar lama yang mengharuskan edit satu-satu.
   view.innerHTML = '<h1>Beranda Admin</h1>' +
     '<div class="grid-2">' +
     '<div class="card"><b style="font-size:24px">' + newOrders + '</b><br>Pesanan baru</div>' +
     '<div class="card"><b style="font-size:24px">' + topups.length + '</b><br>Top-up menunggu</div>' +
     '<div class="card"><b style="font-size:24px">' + pendingWarga + '</b><br>Verifikasi menunggu</div>' +
-    '<button type="button" class="card stat-card" onclick="openLowStock()"><b style="font-size:24px">' + lowStock + '</b><br>Stok menipis (≤ 1)<br><span class="stat-card-hint">Lihat barangnya ›</span></button></div>' +
+    '<button type="button" class="card stat-card" onclick="openLowStock()"><b style="font-size:24px">' + lowStock + '</b><br>Stok menipis (≤ 1)<br><span class="stat-card-hint">Restok sekarang ›</span></button></div>' +
     '<div class="card"><h2>Ongkir antar ke rumah</h2>' +
     '<label>Nominal ongkir (Rp)</label><input id="feeInput" type="number" min="0" step="500" value="' + Number(settings.deliveryFee || 0) + '">' +
     '<button type="button" class="btn btn-block" onclick="saveDeliveryFee()">Simpan ongkir</button>' +
