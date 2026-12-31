@@ -515,6 +515,10 @@ async function render() {
   // bila sesi ditolak di tengah render, onUnauthorized sudah menampilkan
   // layar login — jangan timpa dengan isi tab.
   if (!adminAuthed) return;
+  // Saklar saldo nonaktif: tab Top-up disembunyikan dan kasir kembali
+  // ke tunai (pilihan Saldo warga tidak ditampilkan).
+  if (adminTab === 'topup' && !isSaldoEnabled()) adminTab = 'beranda';
+  if (kasirPay === 'saldo' && !isSaldoEnabled()) kasirPay = 'tunai';
   var ss = $('storeStatus');
   if (ss) { ss.textContent = isStoreOpen() ? 'Toko Buka' : 'Toko Tutup'; ss.classList.toggle('closed', !isStoreOpen()); }
   await refreshUnread();
@@ -576,8 +580,15 @@ async function pollLive() {
     if (ssLive) {
       var ssKey = JSON.stringify(ssLive);
       if (ssKey !== lastLive.settings) {
+        var wasSaldoEnabled = isSaldoEnabled();
         settings = ssLive;
         lastLive.settings = ssKey;
+        if (isSaldoEnabled() !== wasSaldoEnabled) {
+          if (adminTab === 'topup' && !isSaldoEnabled()) adminTab = 'beranda';
+          if (kasirPay === 'saldo' && !isSaldoEnabled()) kasirPay = 'tunai';
+          renderNav();
+          if (!viewHasFormFocus()) { await render(); return; }
+        }
         var ssEl = $('storeStatus');
         if (ssEl) { ssEl.textContent = isStoreOpen() ? 'Toko Buka' : 'Toko Tutup'; ssEl.classList.toggle('closed', !isStoreOpen()); }
       }
@@ -678,7 +689,7 @@ async function pollLive() {
 
 function renderNav() {
   var nav = $('bottomNav'); if (!nav) return;
-  nav.innerHTML = ADMIN_TABS.map(function (t) {
+  nav.innerHTML = ADMIN_TABS.filter(function (t) { return t[0] !== 'topup' || isSaldoEnabled(); }).map(function (t) {
     var badge = '';
     if (t[0] === 'chat' && unreadAdminTotal > 0) badge = '<span class="badge">' + unreadAdminTotal + '</span>';
     if (t[0] === 'warga' && adminDeleteRequestCount > 0) badge = '<span class="badge">' + adminDeleteRequestCount + '</span>';
@@ -959,23 +970,35 @@ async function renderAdminHome(view) {
   view.innerHTML = '<h1>Beranda Admin</h1>' +
     '<div class="grid-2">' +
     '<div class="card"><b style="font-size:24px">' + newOrders + '</b><br>Pesanan baru</div>' +
-    '<div class="card"><b style="font-size:24px">' + topups.length + '</b><br>Top-up menunggu</div>' +
+    (isSaldoEnabled() ? '<div class="card"><b style="font-size:24px">' + topups.length + '</b><br>Top-up menunggu</div>' : '') +
     '<div class="card"><b style="font-size:24px">' + pendingWarga + '</b><br>Verifikasi menunggu</div>' +
     '<button type="button" class="card stat-card" onclick="openLowStock()"><b style="font-size:24px">' + lowStock + '</b><br>Stok menipis (≤ 1)<br><span class="stat-card-hint">Restok sekarang ›</span></button></div>' +
+    // FITUR: Saklar saldo warga 2026-12-31 — Admin bisa menonaktifkan
+    // sementara fitur saldo tanpa menghapus saldo lama. Saat nonaktif:
+    // menu Saldo/top-up/bayar saldo hilang dan ditolak server, harga
+    // spesial tetap tampil ke warga sebagai penarik minat ("segera"),
+    // checkout/kasir memakai harga normal tunai/QRIS.
+    '<div class="card"><h2>Fitur saldo warga</h2>' +
+    '<div class="switch-row"><span>Status: <b>' + (isSaldoEnabled() ? 'Aktif' : 'Nonaktif') + '</b></span>' +
+    '<label class="switch"><input type="checkbox" ' + (isSaldoEnabled() ? 'checked' : '') + ' onchange="toggleSaldoEnabled(this.checked)"><span class="slider"></span></label></div>' +
+    '<p class="muted">' + (isSaldoEnabled()
+      ? 'Warga bisa top-up dan membayar pakai saldo dengan harga spesial.'
+      : 'Menu Saldo, top-up, dan bayar pakai saldo dimatikan. Harga spesial tetap tampil di etalase warga sebagai penarik minat, tetapi belanja dibayar tunai/QRIS dengan harga normal. Saldo lama tersimpan dan kembali utuh saat fitur diaktifkan lagi.') + '</p></div>' +
     '<div class="card"><h2>Ongkir antar ke rumah</h2>' +
     '<label>Nominal ongkir (Rp)</label><input id="feeInput" type="number" min="0" step="500" value="' + Number(settings.deliveryFee || 0) + '">' +
     '<button type="button" class="btn btn-block" onclick="saveDeliveryFee()">Simpan ongkir</button>' +
-    '<div class="switch-row"><span>Gratis ongkir bila bayar pakai saldo</span><label class="switch"><input type="checkbox" ' + (settings.freeShippingBalance ? 'checked' : '') + ' onchange="toggleFreeShipping(this.checked)"><span class="slider"></span></label></div>' +
+    (isSaldoEnabled() ? '<div class="switch-row"><span>Gratis ongkir bila bayar pakai saldo</span><label class="switch"><input type="checkbox" ' + (settings.freeShippingBalance ? 'checked' : '') + ' onchange="toggleFreeShipping(this.checked)"><span class="slider"></span></label></div>' : '') +
     '<div class="switch-row"><span>Toko Buka / Tutup</span><label class="switch"><input type="checkbox" ' + (isStoreOpen() ? 'checked' : '') + ' onchange="toggleStoreOpen(this.checked)"><span class="slider"></span></label></div>' +
-    '<p class="muted">Saat ini: <b>' + (isStoreOpen() ? 'Buka' : 'Tutup') + '</b> · Gratis ongkir saldo: <b>' + (settings.freeShippingBalance ? 'Aktif' : 'Mati') + '</b></p></div>' +
+    '<p class="muted">Saat ini: <b>' + (isStoreOpen() ? 'Buka' : 'Tutup') + '</b>' +
+    (isSaldoEnabled() ? ' · Gratis ongkir saldo: <b>' + (settings.freeShippingBalance ? 'Aktif' : 'Mati') + '</b>' : '') + '</p></div>' +
     // FITUR: Aturan saldo 2026-12-21 — minimal top-up + masa berlaku
     // harga spesial, diatur Admin di sini. 0 = aturan itu nonaktif.
     // Mengubah masa berlaku hanya memengaruhi top-up berikutnya.
-    '<div class="card"><h2>Aturan saldo</h2>' +
+    (isSaldoEnabled() ? '<div class="card"><h2>Aturan saldo</h2>' +
     '<label>Minimal top-up (Rp)</label><input id="minTopupInput" type="number" min="0" step="1000" value="' + Number(settings.minTopup != null ? settings.minTopup : 50000) + '">' +
     '<label>Masa berlaku harga spesial (hari)</label><input id="specialDaysInput" type="number" min="0" step="1" value="' + Number(settings.specialPriceDays != null ? settings.specialPriceDays : 30) + '">' +
     '<p class="muted">Harga spesial bayar saldo berlaku selama masa ini sejak top-up disetujui, selama saldo spesial warga menutup total belanja. Isi 0 untuk menonaktifkan aturan (tanpa minimal / harga spesial selalu berlaku). Mengubah masa berlaku hanya memengaruhi top-up berikutnya.</p>' +
-    '<button type="button" class="btn btn-block" onclick="saveSaldoRules()">Simpan aturan saldo</button></div>' +
+    '<button type="button" class="btn btn-block" onclick="saveSaldoRules()">Simpan aturan saldo</button></div>' : '') +
     '<div class="card"><h2>Keamanan Admin</h2>' +
     '<p>Authenticator: <b>' + (adminTotpEnabled ? 'Aktif' : 'Belum aktif') + '</b></p>' +
     '<p class="muted">' + (adminTotpEnabled ? 'Login admin wajib memasukkan kode 6 digit dari aplikasi authenticator.' : 'Aktifkan authenticator supaya login admin memakai kode 6 digit dari aplikasi authenticator (Google Authenticator, Authy, atau 2FAS).') + '</p>' +
@@ -1023,6 +1046,15 @@ async function saveSaldoRules() {
   await saveSettingsPatch({ minTopup: Math.trunc(minTopup), specialPriceDays: Math.trunc(days) });
 }
 async function toggleFreeShipping(on) { await saveSettingsPatch({ freeShippingBalance: !!on }); }
+async function toggleSaldoEnabled(on) {
+  try {
+    var s = await api('/settings', { method: 'POST', body: { saldoEnabled: on ? 1 : 0 } });
+    if (s) settings = s;
+    if (!on && kasirPay === 'saldo') kasirPay = 'tunai';
+    toast(on ? 'Fitur saldo warga diaktifkan.' : 'Fitur saldo warga dinonaktifkan. Saldo lama tetap tersimpan.');
+    render();
+  } catch (err) { toast('Gagal mengubah fitur saldo: ' + err.message, false); render(); }
+}
 async function toggleStoreOpen(on) { await saveSettingsPatch({ storeOpen: on ? 1 : 0 }); }
 
 // FITUR: Barang admin — +Barang (foto + pratinjau, harga spesial saldo), ubah/sembunyikan
@@ -1318,7 +1350,9 @@ async function renderAdminWarga(view) {
   adminWargaListCache = list;
   adminDeleteRequestCount = countDeleteRequests(list);
   lastLive.warga = wargaKey(list);
-  view.innerHTML = '<h1>Warga</h1>' + (list.length ? list.map(function (w) {
+  view.innerHTML = '<h1>Warga</h1>' +
+    (!isSaldoEnabled() ? '<div class="notice">Fitur saldo warga sedang <b>nonaktif</b>. Saldo lama tersimpan dan tidak ditampilkan.</div>' : '') +
+    (list.length ? list.map(function (w) {
     var st = w.status || '';
     // FITUR: Foto profil warga — foto di daftar warga (termasuk yang
     // menunggu verifikasi); inisial bila warga belum pasang foto.
@@ -1327,9 +1361,12 @@ async function renderAdminWarga(view) {
       // tombol hapus HANYA muncul untuk warga yang mengajukan sendiri.
       (w.deleteRequestedAt ? ' <span class="delete-request-badge">Mengajukan hapus akun</span>' : '') +
       '<p class="muted">' + esc(w.phone) + ' · Blok ' + esc(w.blok) + ' No. ' + esc(w.houseNo) + (rejectReason(w) ? '<br>Alasan ditolak: ' + esc(rejectReason(w)) : '') +
-      // FITUR: Aturan saldo — saldo + saldo harga spesial per warga.
-      '<br>Saldo: <b>' + fmtRp(w.balance || 0) + '</b> · Saldo spesial: <b>' + fmtRp(w.specialBalance || 0) + '</b>' +
-      (Number(w.specialBalance) > 0 && w.specialExpiresAt ? ' (sampai ' + esc(fmtDateOnly(w.specialExpiresAt)) + ')' : '') +
+      // FITUR: Aturan saldo — saldo + saldo harga spesial per warga
+      // (disembunyikan saat saklar saldo nonaktif).
+      (isSaldoEnabled()
+        ? '<br>Saldo: <b>' + fmtRp(w.balance || 0) + '</b> · Saldo spesial: <b>' + fmtRp(w.specialBalance || 0) + '</b>' +
+          (Number(w.specialBalance) > 0 && w.specialExpiresAt ? ' (sampai ' + esc(fmtDateOnly(w.specialExpiresAt)) + ')' : '')
+        : '') +
       (w.deleteRequestedAt ? '<br>Pengajuan hapus akun: ' + esc(fmtDate(w.deleteRequestedAt)) : '') +
       '</p></div></div>' +
       '<div class="row">' +
@@ -1361,7 +1398,7 @@ function findAdminWarga(id) {
 }
 function approveDeleteWarga(id) {
   var w = findAdminWarga(id);
-  var balance = Number(w.balance) || 0;
+  var balance = isSaldoEnabled() ? (Number(w.balance) || 0) : 0;
   var message = 'Akun ' + (w.name || ('Warga #' + id)) + ' (' + (w.phone || '') + ') akan terhapus permanen sesuai pengajuannya. ' +
     'Riwayat pesanan dan penjualan lama tetap tersimpan. Tindakan ini tidak bisa dibatalkan.';
   if (balance <= 0) {
@@ -1422,9 +1459,12 @@ async function showWargaHistory(id) {
     var orders = h.orders || [], topups = h.topups || [];
     openModal('<h2>Riwayat — ' + esc(w.name || ('Warga #' + id)) + '</h2>' +
       // FITUR: Foto profil warga — foto (atau inisial) di riwayat warga.
-      '<div class="warga-row">' + avatarHtml(w, 'avatar-lg') + '<div class="warga-info">' + esc(w.phone || '') + '<br>Blok ' + esc(w.blok || '') + ' No. ' + esc(w.houseNo || '') + '<br>Saldo: <b>' + fmtRp(w.balance || 0) + '</b>' +
-      '<br>Saldo spesial: <b>' + fmtRp(w.specialBalance || 0) + '</b>' +
-      (Number(w.specialBalance) > 0 && w.specialExpiresAt ? ' (sampai ' + esc(fmtDateOnly(w.specialExpiresAt)) + ')' : '') +
+      '<div class="warga-row">' + avatarHtml(w, 'avatar-lg') + '<div class="warga-info">' + esc(w.phone || '') + '<br>Blok ' + esc(w.blok || '') + ' No. ' + esc(w.houseNo || '') +
+      (isSaldoEnabled()
+        ? '<br>Saldo: <b>' + fmtRp(w.balance || 0) + '</b>' +
+          '<br>Saldo spesial: <b>' + fmtRp(w.specialBalance || 0) + '</b>' +
+          (Number(w.specialBalance) > 0 && w.specialExpiresAt ? ' (sampai ' + esc(fmtDateOnly(w.specialExpiresAt)) + ')' : '')
+        : '<br><span class="muted">Fitur saldo nonaktif</span>') +
       '</div></div>' +
       '<p><b>Total belanja: ' + fmtRp(h.totalSpent) + '</b></p>' +
       '<h3>Pesanan (' + orders.length + ')</h3>' + (orders.length ? orders.map(function (o) { return '<div class="list-item">' + fmtDate(o.createdAt || o.date) + ' · ' + esc(orderStatusLabel(o.status)) + ' · <b>' + fmtRp(o.total) + '</b></div>'; }).join('') : '<p class="muted">Belum ada pesanan.</p>') +
@@ -1441,6 +1481,10 @@ async function showWargaHistory(id) {
 // FITUR: Top-up admin — setujui/tolak pengajuan menunggu (penolakan pakai alasan)
 // FITUR: Foto profil warga di kartu verifikasi + bukti pembayaran (2026-11-08)
 async function renderAdminTopup(view) {
+  if (!isSaldoEnabled()) {
+    view.innerHTML = '<h1>Top-up</h1><div class="card"><p>Fitur saldo warga sedang <b>nonaktif</b>. Pengajuan top-up yang sudah ada tetap tersimpan dan bisa diproses setelah fitur diaktifkan lagi dari Beranda.</p></div>';
+    return;
+  }
   var list = [];
   try { list = await api('/topup/pending'); } catch (e) { toast('Gagal memuat top-up: ' + e.message, false); }
   if (!Array.isArray(list)) list = [];
@@ -1541,7 +1585,7 @@ function kasirSpecialTotal() {
   }, 0);
 }
 function kasirUseSpecial() {
-  if (kasirPay !== 'saldo') return false;
+  if (!isSaldoEnabled() || kasirPay !== 'saldo') return false;
   var w = kasirSelectedWarga();
   if (!w) return false;
   return (Number(w.specialBalance) || 0) >= kasirSpecialTotal();
@@ -1599,12 +1643,14 @@ function kasirCanSubmit() {
     return kasirPaid !== '' && isFinite(paid) && paid >= total;
   }
   if (kasirPay === 'saldo') {
+    if (!isSaldoEnabled()) return false;
     var w = kasirWargaList.find(function (x) { return String(x.id) === String(kasirWargaId); });
     return !!w && Number(w.balance) >= total;
   }
   return true; // qris: Admin menandai lunas setelah pembayaran masuk
 }
 function kasirCartHtml() {
+  if (!isSaldoEnabled() && kasirPay === 'saldo') kasirPay = 'tunai';
   var lines = kasirCartLines();
   var total = kasirTotal();
   var html = '<h2>Keranjang</h2>';
@@ -1623,7 +1669,7 @@ function kasirCartHtml() {
   }
   html += '<div class="row-between" style="margin-top:10px"><b>Total</b><b style="font-size:18px">' + fmtRp(total) + '</b></div>';
   html += '<label>Cara bayar</label><div class="cat-row" style="padding-bottom:4px">' +
-    ['tunai', 'qris', 'saldo'].map(function (m) {
+    (isSaldoEnabled() ? ['tunai', 'qris', 'saldo'] : ['tunai', 'qris']).map(function (m) {
       return '<button type="button" class="cat-chip' + (kasirPay === m ? ' active' : '') +
         '" onclick="kasirSetPay(\'' + m + '\')">' + kasirPayLabel(m) + '</button>';
     }).join('') + '</div>';
@@ -1828,7 +1874,7 @@ function kasirSetQty(id, qty) {
   }
   kasirRefresh();
 }
-function kasirSetPay(m) { kasirPay = m; kasirRefresh(); }
+function kasirSetPay(m) { kasirPay = (m === 'saldo' && !isSaldoEnabled()) ? 'tunai' : m; kasirRefresh(); }
 function kasirWargaChange(el) {
   kasirWargaId = el.value ? Number(el.value) : null;
   kasirRefresh();

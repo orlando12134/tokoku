@@ -273,7 +273,7 @@ function kasirSpecialTotal() {
   }, 0);
 }
 function kasirUseSpecial() {
-  if (kasirPay !== 'saldo') return false;
+  if (!isSaldoEnabled() || kasirPay !== 'saldo') return false;
   var w = kasirSelectedWarga();
   if (!w) return false;
   return (Number(w.specialBalance) || 0) >= kasirSpecialTotal();
@@ -331,12 +331,14 @@ function kasirCanSubmit() {
     return kasirPaid !== '' && isFinite(paid) && paid >= total;
   }
   if (kasirPay === 'saldo') {
+    if (!isSaldoEnabled()) return false;
     var w = kasirWargaList.find(function (x) { return String(x.id) === String(kasirWargaId); });
     return !!w && Number(w.balance) >= total;
   }
   return true; // qris: kasir menandai lunas setelah pembayaran masuk
 }
 function kasirCartHtml() {
+  if (!isSaldoEnabled() && kasirPay === 'saldo') kasirPay = 'tunai';
   var lines = kasirCartLines();
   var total = kasirTotal();
   var html = '<h2>Keranjang</h2>';
@@ -355,7 +357,7 @@ function kasirCartHtml() {
   }
   html += '<div class="row-between" style="margin-top:10px"><b>Total</b><b style="font-size:18px">' + fmtRp(total) + '</b></div>';
   html += '<label>Cara bayar</label><div class="cat-row" style="padding-bottom:4px">' +
-    ['tunai', 'qris', 'saldo'].map(function (m) {
+    (isSaldoEnabled() ? ['tunai', 'qris', 'saldo'] : ['tunai', 'qris']).map(function (m) {
       return '<button type="button" class="cat-chip' + (kasirPay === m ? ' active' : '') +
         '" onclick="kasirSetPay(\'' + m + '\')">' + kasirPayLabel(m) + '</button>';
     }).join('') + '</div>';
@@ -455,12 +457,16 @@ async function render() {
   // menampilkan layar login.
   var data = await Promise.all([
     loadProducts(),
+    // Saklar saldo warga: kasir harus tahu statusnya untuk menyembunyikan
+    // pilihan Saldo warga (server juga menolak penjualan saldo).
+    loadSettings(),
     api('/kasir/warga/lite').catch(function () { return kasirWargaList; }),
     api('/sales?date=' + encodeURIComponent(kasirDate)).catch(function () { return kasirSales; })
   ]);
   if (!kasirAuthed) return;
-  kasirWargaList = Array.isArray(data[1]) ? data[1] : [];
-  if (data[2]) kasirSales = data[2];
+  if (!isSaldoEnabled() && kasirPay === 'saldo') kasirPay = 'tunai';
+  kasirWargaList = Array.isArray(data[2]) ? data[2] : [];
+  if (data[3]) kasirSales = data[3];
   var view = $('view');
   view.innerHTML = '<div id="kasirBox">' + kasirViewHtml() + '</div>';
   hideSplash();
@@ -584,7 +590,7 @@ function kasirSetQty(id, qty) {
   }
   kasirRefresh();
 }
-function kasirSetPay(m) { kasirPay = m; kasirRefresh(); }
+function kasirSetPay(m) { kasirPay = (m === 'saldo' && !isSaldoEnabled()) ? 'tunai' : m; kasirRefresh(); }
 function kasirWargaChange(el) {
   kasirWargaId = el.value ? Number(el.value) : null;
   kasirRefresh();

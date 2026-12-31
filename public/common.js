@@ -21,7 +21,7 @@ var SLOTS = ['09.00-10.00', '11.00-12.00', '16.00-17.00', '19.00-20.00'];
 })();
 
 // ---------- State bersama ----------
-var settings = { deliveryFee: 2000, freeShippingBalance: false, storeOpen: 1, minTopup: 50000, specialPriceDays: 30 };
+var settings = { deliveryFee: 2000, freeShippingBalance: false, storeOpen: 1, minTopup: 50000, specialPriceDays: 30, saldoEnabled: 1 };
 var products = [];
 var chatPoll = null;
 var pendingChatImage = null;
@@ -46,6 +46,12 @@ function specialPriceDays() {
 }
 function $(id) { return document.getElementById(id); }
 function isStoreOpen() { return settings.storeOpen === 1 || settings.storeOpen === true || settings.storeOpen === '1'; }
+// FITUR: Saklar saldo warga 2026-12-31 — bawaan AKTIF (perilaku lama).
+// Hanya nilai 0/false/'0' eksplisit dari server yang menonaktifkan;
+// saldo lama tidak dihapus, hanya fitur top-up/bayar saldo dimatikan.
+function isSaldoEnabled() {
+  return !(settings && (settings.saldoEnabled === 0 || settings.saldoEnabled === false || settings.saldoEnabled === '0'));
+}
 // FITUR: daftar barang pesanan disimpan sebagai JSON string di SQLite —
 // API mengembalikan apa adanya, jadi parse dulu sebelum dipakai.
 // FITUR: status pesanan di server lowercase
@@ -520,7 +526,7 @@ function findProduct(id) { return products.find(function (p) { return String(p.i
 // Server mengelompokkan hari dengan cara yang sama.
 function todayWibStr() { return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10); }
 function effPrice(p, payment) { // FITUR: harga spesial bila bayar pakai saldo
-  if (payment === 'saldo' && p.specialPrice != null && Number(p.specialPrice) > 0) return Number(p.specialPrice);
+  if (isSaldoEnabled() && payment === 'saldo' && p.specialPrice != null && Number(p.specialPrice) > 0) return Number(p.specialPrice);
   return Number(p.price) || 0;
 }
 

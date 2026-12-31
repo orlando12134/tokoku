@@ -82,7 +82,8 @@ async function refreshWarga() {
 }
 
 function setTab(t) {
-  wargaTab = t;
+  // Saklar saldo nonaktif: menu Saldo tidak ada; paksa kembali Belanja.
+  wargaTab = (t === 'saldo' && !isSaldoEnabled()) ? 'belanja' : t;
   render();
 }
 
@@ -142,8 +143,17 @@ async function pollLive() {
       var ssKey = JSON.stringify(ssLive);
       if (ssKey !== lastLive.settings) {
         var wasOpen = isStoreOpen();
+        var wasSaldoEnabled = isSaldoEnabled();
         settings = ssLive;
         lastLive.settings = ssKey;
+        // Saklar saldo berubah dari Admin: nav/harga/checkout/Akun harus
+        // mengikuti tanpa refresh. Isian checkout yang sedang diketik
+        // tidak ditimpa; server tetap menolak bayar saldo saat nonaktif.
+        if (isSaldoEnabled() !== wasSaldoEnabled) {
+          if (wargaTab === 'saldo' && !isSaldoEnabled()) wargaTab = 'belanja';
+          if (!viewHasFormFocus()) { await render(); return; }
+          renderNav();
+        }
         var ssEl = $('storeStatus');
         if (ssEl) { ssEl.textContent = isStoreOpen() ? 'Toko Buka' : 'Toko Tutup'; ssEl.classList.toggle('closed', !isStoreOpen()); }
         if (isStoreOpen() !== wasOpen) {
@@ -214,6 +224,7 @@ async function render() {
   var ss = $('storeStatus');
   if (ss) { ss.textContent = isStoreOpen() ? 'Toko Buka' : 'Toko Tutup'; ss.classList.toggle('closed', !isStoreOpen()); }
   await refreshUnread();
+  if (wargaTab === 'saldo' && !isSaldoEnabled()) wargaTab = 'belanja';
   renderNav();
   var view = $('view');
   if (!warga || !isApproved(warga)) { renderAuth(view); }
@@ -239,7 +250,7 @@ async function render() {
 
 function renderNav() {
   var nav = $('bottomNav'); if (!nav) return;
-  nav.innerHTML = WARGA_TABS.map(function (t) {
+  nav.innerHTML = WARGA_TABS.filter(function (t) { return t[0] !== 'saldo' || isSaldoEnabled(); }).map(function (t) {
     var badge = '';
     if (t[0] === 'chat' && unreadWarga > 0) badge = '<span class="badge">' + unreadWarga + '</span>';
     if (t[0] === 'keranjang' && cart.length > 0) badge = '<span class="badge">' + cart.reduce(function (a, c) { return a + c.qty; }, 0) + '</span>';
@@ -510,10 +521,15 @@ function shopListHtml() {
     // normal yang berlaku, harga spesial hanya catatan kecil.
     var special = '';
     if (p.specialPrice != null && Number(p.specialPrice) > 0) {
-      special = wargaSpecialBalance() > 0
-        ? '<div class="product-special">Harga saldo: ' + fmtRp(p.specialPrice) + '</div>'
-        : '<div class="muted" style="font-size:12px">Harga spesial saldo: ' + fmtRp(p.specialPrice) +
-          (specialPriceDays() > 0 ? ' (saldo ' + specialPriceDays() + ' hari terakhir)' : ' (bayar pakai saldo)') + '</div>';
+      // Saklar saldo nonaktif: harga spesial TETAP ditampilkan sebagai
+      // penarik minat (permintaan Andrik), dengan keterangan jujur
+      // "segera" karena top-up/bayar saldo belum bisa dipakai.
+      special = !isSaldoEnabled()
+        ? '<div class="product-special">Harga spesial saldo — segera: ' + fmtRp(p.specialPrice) + '</div>'
+        : (wargaSpecialBalance() > 0
+          ? '<div class="product-special">Harga saldo: ' + fmtRp(p.specialPrice) + '</div>'
+          : '<div class="muted" style="font-size:12px">Harga spesial saldo: ' + fmtRp(p.specialPrice) +
+            (specialPriceDays() > 0 ? ' (saldo ' + specialPriceDays() + ' hari terakhir)' : ' (bayar pakai saldo)') + '</div>');
     }
     var cardImg = photoSrc(p.imageHash, p.image);
     var stockEmpty = Number(p.stock || 0) <= 0;
@@ -644,9 +660,12 @@ function renderProductDetail() {
   var stock = Number(p.stock || 0);
   var special = '';
   if (p.specialPrice != null && Number(p.specialPrice) > 0) {
-    special = wargaSpecialBalance() > 0
-      ? '<div class="product-detail-special">Harga spesial bayar pakai saldo: ' + fmtRp(p.specialPrice) + '</div>'
-      : '<p class="muted">Harga spesial bayar pakai saldo: ' + fmtRp(p.specialPrice) + '. ' + esc(specialPriceNote()) + '</p>';
+    special = !isSaldoEnabled()
+      ? '<div class="product-detail-special">Harga spesial saldo — segera: ' + fmtRp(p.specialPrice) + '</div>' +
+        '<p class="muted">Fitur saldo belum aktif; saat ini bayar tunai/QRIS memakai harga normal.</p>'
+      : (wargaSpecialBalance() > 0
+        ? '<div class="product-detail-special">Harga spesial bayar pakai saldo: ' + fmtRp(p.specialPrice) + '</div>'
+        : '<p class="muted">Harga spesial bayar pakai saldo: ' + fmtRp(p.specialPrice) + '. ' + esc(specialPriceNote()) + '</p>');
   }
   var detailImg = photoSrc(p.imageHash, p.image);
   openModal('<h2>' + esc(p.name) + '</h2>' +
@@ -680,7 +699,7 @@ function cartLines(payment, useSpecial) {
   // useSpecial: harga spesial benar-benar berlaku (saldo spesial menutup
   // total harga spesial). Tanpa itu bayar saldo memakai harga normal,
   // sama seperti hitungan server.
-  var pricePayment = (payment === 'saldo' && useSpecial) ? 'saldo' : 'tunai';
+  var pricePayment = (isSaldoEnabled() && payment === 'saldo' && useSpecial) ? 'saldo' : 'tunai';
   return cart.map(function (c) {
     var p = findProduct(c.productId); if (!p) return null;
     return { p: p, qty: c.qty, price: effPrice(p, pricePayment), sub: effPrice(p, pricePayment) * c.qty };
@@ -691,7 +710,7 @@ function cartSubtotal(payment, useSpecial) {
 }
 function deliveryFeeFor(method, payment) {
   if (method !== 'antar') return 0;
-  if (payment === 'saldo' && settings.freeShippingBalance) return 0;
+  if (isSaldoEnabled() && payment === 'saldo' && settings.freeShippingBalance) return 0;
   return Number(settings.deliveryFee) || 0;
 }
 
@@ -715,7 +734,7 @@ function updateCartBar() {
 function cartItemsHtml(payment, useSpecial) {
   var lines = cartLines(payment, useSpecial);
   return lines.map(function (l) {
-    var hasSpecial = payment === 'saldo' && useSpecial && l.p.specialPrice != null && Number(l.p.specialPrice) > 0;
+    var hasSpecial = isSaldoEnabled() && payment === 'saldo' && useSpecial && l.p.specialPrice != null && Number(l.p.specialPrice) > 0;
     var priceTxt = hasSpecial
       ? '<s class="muted">' + fmtRp(l.p.price) + '</s> ' + fmtRp(l.price)
       : fmtRp(l.price);
@@ -735,28 +754,30 @@ function renderCartView(view) {
     '<label>Jam antar / ambil (wajib pilih)</label><select id="slotSel">' + SLOTS.map(function (s) { return '<option>' + s + '</option>'; }).join('') + '</select>' +
     '<label>Catatan untuk toko</label><input id="orderNote" placeholder="cth. Tolong di taruh di kranjang paket">' +
     '<h2>Pembayaran</h2>' +
-    '<label><input type="radio" name="payment" value="saldo" checked style="width:auto"> Bayar pakai saldo</label>' +
-    '<label><input type="radio" name="payment" value="tunai" style="width:auto"> Bayar tunai</label>' +
+    (isSaldoEnabled()
+      ? '<label><input type="radio" name="payment" value="saldo" checked style="width:auto"> Bayar pakai saldo</label>' +
+        '<label><input type="radio" name="payment" value="tunai" style="width:auto"> Bayar tunai</label>'
+      : '<label><input type="radio" name="payment" value="tunai" checked style="width:auto"> Bayar tunai</label>') +
     '<div id="tunaiNote" class="notice" hidden>Mohon bayar dengan uang pas</div>' +
     '<div id="cartSummary"></div>' +
     '<button type="button" class="btn btn-block" onclick="submitOrder()">Pesan Sekarang</button></div>';
   // Perbarui baris barang + ringkasan + catatan tunai sesuai pilihan saat ini
   var upd = function () {
     var method = (document.querySelector('input[name="method"]:checked') || {}).value || 'antar';
-    var payment = (document.querySelector('input[name="payment"]:checked') || {}).value || 'saldo';
+    var payment = (document.querySelector('input[name="payment"]:checked') || {}).value || (isSaldoEnabled() ? 'saldo' : 'tunai');
     var fee = deliveryFeeFor(method, payment);
     // FITUR: Aturan saldo — harga spesial hanya bila saldo spesial
     // menutup total harga spesial (termasuk ongkir), sama seperti server.
     var specialSub = cartSubtotal('saldo', true);
     var normalSub = cartSubtotal('tunai', false);
-    var useSpecial = payment === 'saldo' && wargaSpecialBalance() >= specialSub + fee;
+    var useSpecial = isSaldoEnabled() && payment === 'saldo' && wargaSpecialBalance() >= specialSub + fee;
     var itemsEl = $('cartItems');
     if (itemsEl) itemsEl.innerHTML = cartItemsHtml(payment, useSpecial);
     var sub = useSpecial ? specialSub : normalSub;
-    var freeNote = (method === 'antar' && payment === 'saldo' && settings.freeShippingBalance) ? 'GRATIS (bayar pakai saldo)' : fmtRp(fee);
+    var freeNote = (method === 'antar' && isSaldoEnabled() && payment === 'saldo' && settings.freeShippingBalance) ? 'GRATIS (bayar pakai saldo)' : fmtRp(fee);
     var tn = $('tunaiNote'); if (tn) tn.hidden = payment !== 'tunai';
     var warn = '';
-    if (payment === 'saldo') {
+    if (isSaldoEnabled() && payment === 'saldo') {
       var bal = Number(warga && warga.balance) || 0;
       if (useSpecial) {
         warn = '<div class="notice ok">Harga spesial saldo berlaku. Saldo harga spesial Kamu ' + fmtRp(wargaSpecialBalance()) + '.</div>';
@@ -772,7 +793,7 @@ function renderCartView(view) {
       '<div class="row-between" style="margin-top:10px"><span>Subtotal</span><b>' + fmtRp(sub) + '</b></div>' +
       '<div class="row-between"><span>Ongkir</span><b>' + freeNote + '</b></div>' +
       '<div class="row-between"><span>Total</span><b>' + fmtRp(sub + fee) + '</b></div>' +
-      (payment === 'saldo'
+      (isSaldoEnabled() && payment === 'saldo'
         ? '<p class="muted">Saldo: ' + fmtRp(Number(warga && warga.balance) || 0) +
           ' · Saldo harga spesial: ' + fmtRp(wargaSpecialBalance()) + '</p>'
         : '');
@@ -843,6 +864,7 @@ async function cancelOrder(orderId) {
 
 // FITUR: Saldo — peringatan tidak bisa diuangkan, QRIS, form top-up / pengajuan menunggu
 async function renderSaldo(view) {
+  if (!isSaldoEnabled()) { wargaTab = 'belanja'; renderShop(view); return; }
   var balance = 0, specialBalance = 0, specialExpiresAt = null, hasPending = false;
   // FITUR: Performa — saldo + status top-up paralel (sebelumnya berurutan).
   var bs = await Promise.all([
@@ -901,6 +923,7 @@ function onTopupProofChange(input) {
 }
 async function submitTopup(e) {
   e.preventDefault();
+  if (!isSaldoEnabled()) { toast('Fitur saldo warga sedang nonaktif.', false); return; }
   var amount = Number(($('topupAmount') || {}).value) || 0;
   var method = ($('topupMethod') || {}).value || 'qris';
   if (amount <= 0) { toast('Masukkan nominal top-up yang benar.', false); return; }
@@ -941,11 +964,14 @@ function renderAccount(view) {
   // pasang foto); ganti/hapus foto dari sini, tersimpan ke server.
   view.innerHTML = '<h1>Akun Saya</h1><div class="card">' +
     '<div class="warga-row">' + avatarHtml(warga, 'avatar-lg') + '<div class="warga-info"><b>' + esc(warga.name) + '</b><br>' + esc(warga.phone) + '<br>Blok ' + esc(warga.blok) + ' No. ' + esc(warga.houseNo) + '<br>Status: ' + esc(warga.status || 'terverifikasi') + '</div></div>' +
-    // FITUR: Aturan saldo — saldo + saldo harga spesial di Akun.
-    '<p>Saldo: <b>' + fmtRp(Number(warga.balance) || 0) + '</b><br>Saldo harga spesial: <b>' + fmtRp(wargaSpecialBalance()) + '</b>' +
-    (wargaSpecialBalance() > 0 && warga.specialExpiresAt
-      ? ' (berlaku sampai ' + esc(fmtDateOnly(warga.specialExpiresAt)) + ')'
-      : (wargaSpecialBalance() > 0 ? '' : '. ' + esc(specialPriceNote()))) + '</p>' +
+    // FITUR: Aturan saldo — saldo + saldo harga spesial di Akun
+    // (disembunyikan saat saklar saldo nonaktif; data tetap tersimpan).
+    (isSaldoEnabled()
+      ? '<p>Saldo: <b>' + fmtRp(Number(warga.balance) || 0) + '</b><br>Saldo harga spesial: <b>' + fmtRp(wargaSpecialBalance()) + '</b>' +
+        (wargaSpecialBalance() > 0 && warga.specialExpiresAt
+          ? ' (berlaku sampai ' + esc(fmtDateOnly(warga.specialExpiresAt)) + ')'
+          : (wargaSpecialBalance() > 0 ? '' : '. ' + esc(specialPriceNote()))) + '</p>'
+      : '') +
     '<label>Foto profil</label><input type="file" accept="image/*" onchange="onAccountPhotoChange(this)">' +
     '<div id="accountPhotoPreview" class="img-preview"></div>' +
     '<div class="row"><button type="button" class="btn btn-small" onclick="saveProfilePhoto()">Simpan foto profil</button>' +
@@ -968,7 +994,7 @@ function renderAccount(view) {
     (warga.deleteRequestedAt
       ? '<div class="notice error">Pengajuan hapus akun menunggu persetujuan Admin (diajukan ' +
         esc(fmtDate(warga.deleteRequestedAt)) + '). Akun masih aktif sampai Admin menyetujui.' +
-        (Number(warga.balance) > 0
+        (isSaldoEnabled() && Number(warga.balance) > 0
           ? ' Sisa saldomu sebesar <b>' + fmtRp(Number(warga.balance)) + '</b> bisa diambil di toko sebelum akun dihapus.'
           : '') + '</div>' +
         '<button type="button" class="btn btn-secondary btn-block" onclick="cancelDeleteAccountRequest()">Batalkan pengajuan</button>'
@@ -982,7 +1008,7 @@ function openDeleteAccountRequest() {
   openConfirmModal({
     title: 'Ajukan hapus akun?',
     message: 'Pengajuan ini dikirim ke Admin. Setelah disetujui Admin, akunmu terhapus permanen dan tidak bisa dipakai lagi (nomor HP bisa didaftarkan ulang sebagai akun baru).' +
-      (balance > 0
+      (isSaldoEnabled() && balance > 0
         ? ' Sisa saldomu sebesar ' + fmtRp(balance) + ' bisa diambil di toko sebelum akun dihapus.'
         : ''),
     confirmText: 'Ya, ajukan hapus akun',
