@@ -392,3 +392,10 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Tiap barang ada kotak "Tambah" + tombol cepat +5/+10/+20; satu tombol besar "Simpan semua restok" menyimpan semua isian sekaligus (stok bertambah, bukan menimpa), lalu muncul ringkasan berapa barang + total pcs dan barang yang stoknya sudah di atas 1 hilang dari daftar; isian tidak hilang gara-gara pembaruan otomatis
 - [x] Isian jumlah yang tidak valid (0, negatif, pecahan, bukan angka) atau barang yang sudah tidak ada membatalkan seluruh simpan tanpa perubahan sebagian; hanya Admin yang bisa restok (kasir tidak bisa)
 - [x] Tombol "Daftar belanja" membuat daftar teks rapi per kategori (nama — sisa — beli: jumlah isian atau ___), bisa disalin (ada fallback salin manual) dan dicetak bersih untuk dibawa ke grosir/supplier
+
+## Tampilan Tahun Baru 2027 "Malam Kembang Api" di menu warga (2026-12-31)
+- [x] Header menu warga menjadi banner malam (gradasi biru tua → biru → ungu) dengan logo tokoku, tulisan "Selamat Tahun Baru 2027", dan kalimat "Semoga rezeki warga Perum GKR melimpah"; tagline "Warga Perum GKR saja" + status Toko Buka/Tutup tetap tampil, logo tetap satu
+- [x] Kembang api BERGERAK di banner: roket naik lalu meledak jadi percikan warna-warni yang jatuh perlahan, berulang (animasi canvas ringan, bukan GIF); berhenti saat tab tidak terlihat/banner keluar layar, dan tampil bintang diam saja bila HP diatur mengurangi gerakan (prefers-reduced-motion)
+- [x] Aksen biru tua di menu warga: tombol (+ Keranjang dan tombol utama), chip kategori aktif, harga, dan menu bawah aktif; Admin dan Kasir tampilannya tidak berubah sama sekali
+- [x] Isi menu, tombol, pencarian, chip kategori, keranjang, dan semua fungsi warga tetap sama; animasi tidak menghalangi klik/scroll
+- [x] Tema musiman gampang dicabut sesudah Tahun Baru lewat (semua kode bertanda "Tahun Baru 2027")
