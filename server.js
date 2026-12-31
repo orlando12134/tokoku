@@ -3181,7 +3181,9 @@ async function handleApi(req, res, pathname, query) {
     return res.end(html);
   }
 
-  // FITUR: Keuntungan — per hari (kasir vs pesanan online) + per barang.
+  // FITUR: Keuntungan — per bulan + per hari (kasir vs pesanan online)
+  // + per barang. Total satu bulan kalender ditambahkan 2026-12-31
+  // (Andrik: "tidak ada total keuntungan dalam satu bulan").
   // Keuntungan baris = (harga dikenakan - harga modal snapshot) x qty.
   // Baris tanpa harga modal (cost null, termasuk pesanan lama sebelum
   // fitur ini) TIDAK dihitung nol diam-diam: omzetnya dilaporkan terpisah
@@ -3194,6 +3196,10 @@ async function handleApi(req, res, pathname, query) {
   //   { date, today,
   //     day: { date, kasir:{omzet,profit,unknownOmzet,unknownLines},
   //            online:{...}, total:{...}, unknownItems:[{name,qty,omzet}] },
+  //     monthly: [{month:'YYYY-MM', kasir:{...}, online:{...}, total:{...},
+  //                unknownItems:[{name,qty,omzet}]}]
+  //              // 6 bulan kalender terakhir s.d. bulan ini (WIB),
+  //              // urut lama -> baru; entri terakhir = bulan berjalan
   //     daily: [{date,kasirOmzet,kasirProfit,onlineOmzet,onlineProfit,
   //              totalProfit,unknownLines}]  // 30 hari terakhir s.d. hari ini
   //     items: { today:[...], d7:[...], d30:[...] },
@@ -3205,7 +3211,24 @@ async function handleApi(req, res, pathname, query) {
     const selDate = query.date || today;
     if (!isValidDateStr(selDate)) return sendError(res, 400, 'Tanggal tidak valid (YYYY-MM-DD)');
     const from30 = addDaysWib(today, -29);
-    const minDate = selDate < from30 ? selDate : from30;
+    // FITUR: Keuntungan per bulan 2026-12-31 — 6 bulan kalender WIB
+    // terakhir termasuk bulan berjalan. Jangkauan query diperlebar
+    // sampai tanggal 1 bulan tertua itu; agregasi harian/per barang di
+    // bawah tetap menyaring per tanggalnya sendiri, jadi angkanya tidak
+    // berubah oleh pelebaran ini.
+    const monthKeys = [];
+    {
+      let y = Number(today.slice(0, 4));
+      let m = Number(today.slice(5, 7));
+      for (let i = 0; i < 6; i++) {
+        monthKeys.unshift(y + '-' + String(m).padStart(2, '0'));
+        m -= 1;
+        if (m === 0) { m = 12; y -= 1; }
+      }
+    }
+    const fromMonth = monthKeys[0] + '-01';
+    let minDate = selDate < from30 ? selDate : from30;
+    if (fromMonth < minDate) minDate = fromMonth;
     const maxDate = selDate > today ? selDate : today;
     const rangeStart = addDaysWib(minDate, -1) + 'T17:00:00.000Z';
     const rangeEnd = maxDate + 'T17:00:00.000Z';
@@ -3298,6 +3321,45 @@ async function handleApi(req, res, pathname, query) {
       entry.unknownLines += agg.unknownLines;
     }
 
+    // FITUR: Keuntungan per bulan 2026-12-31 — total satu bulan kalender
+    // WIB (kasir vs online + total), cara hitung sama persis dengan per
+    // hari: addLine yang sama, ongkir tidak ikut (baris pesanan hanya
+    // item), batal/dibatalkan sudah tersaring di query, baris tanpa
+    // harga modal masuk unknownOmzet/unknownLines + unknownItems.
+    const monthly = monthKeys.map(function (mk) {
+      return {
+        month: mk, kasir: emptyAgg(), online: emptyAgg(),
+        unknownByName: new Map(),
+      };
+    });
+    const monthlyByKey = new Map(monthly.map(function (e) { return [e.month, e]; }));
+    for (const ln of lines) {
+      const entry = monthlyByKey.get(String(ln.date || '').slice(0, 7));
+      if (!entry) continue;
+      addLine(ln.source === 'kasir' ? entry.kasir : entry.online, ln);
+      if (ln.cost === null || ln.cost === undefined) {
+        const key = String(ln.productId) + '|' + ln.name;
+        const cur = entry.unknownByName.get(key) || { name: ln.name, qty: 0, omzet: 0 };
+        cur.qty += Number(ln.qty) || 0;
+        cur.omzet += (Number(ln.price) || 0) * (Number(ln.qty) || 0);
+        entry.unknownByName.set(key, cur);
+      }
+    }
+    const monthlyOut = monthly.map(function (e) {
+      return {
+        month: e.month,
+        kasir: e.kasir,
+        online: e.online,
+        total: {
+          omzet: e.kasir.omzet + e.online.omzet,
+          profit: e.kasir.profit + e.online.profit,
+          unknownOmzet: e.kasir.unknownOmzet + e.online.unknownOmzet,
+          unknownLines: e.kasir.unknownLines + e.online.unknownLines,
+        },
+        unknownItems: Array.from(e.unknownByName.values()),
+      };
+    });
+
     // Keuntungan per barang untuk periode hari ini / 7 hari / 30 hari
     // (kasir + online digabung), urut keuntungan terbesar; barang yang
     // semua barisnya tanpa modal (profit null) di urutan bawah.
@@ -3347,6 +3409,7 @@ async function handleApi(req, res, pathname, query) {
         date: selDate, kasir: dayKasir, online: dayOnline, total: dayTotal,
         unknownItems: Array.from(unknownByName.values()),
       },
+      monthly: monthlyOut,
       daily,
       items: {
         today: itemsForPeriod(today),

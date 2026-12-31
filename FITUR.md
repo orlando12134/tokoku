@@ -256,6 +256,12 @@ pesanan, saldo, dan chat warga masuk ke aplikasi Admin.
 - [x] Harga modal tidak pernah dikirim ke warga: katalog warga dan respons pesanan warga bersih dari harga modal; hanya endpoint Admin yang menyertakannya
 - [x] Hari laporan memakai hari kalender WIB; navigasi bawah Admin 8 tab tetap muat di HP ±390px
 
+## Keuntungan per bulan (2026-12-31)
+- [x] Menu Untung Admin kini menampilkan kartu "Keuntungan bulan ini" paling atas: total keuntungan satu bulan kalender berjalan (mis. Desember 2026) + rincian Kasir vs Pesanan online + omzet bulan ini
+- [x] Di bawahnya daftar "Keuntungan per bulan" 6 bulan terakhir (nama bulan + tahun, keuntungan kasir/online/total; bulan berjalan ditandai)
+- [x] Cara hitung sama persis dengan keuntungan harian: (harga dikenakan − harga modal snapshot) × jumlah, ongkir tidak dihitung, penjualan/pesanan batal tidak dihitung, bulan mengikuti kalender WIB
+- [x] Baris tanpa harga modal bulan ini dilaporkan jelas sebagai "belum terhitung" (jumlah baris + nilai + daftar barangnya), bulan lain bertanda * — bukan nol diam-diam
+
 ## Login sidik jari Admin (2026-12-20)
 - [x] Masuk Admin cukup sidik jari (passkey WebAuthn), tanpa isi password + kode authenticator lagi
 - [x] Daftar sekali dari kartu Keamanan Admin (hanya bisa saat sudah login password + authenticator); sesudah terdaftar, layar login menampilkan tombol "Masuk dengan sidik jari"
